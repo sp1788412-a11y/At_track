@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AtTrack — Teacher Attendance, Marks &amp; Criteria Tracker</title>
+  <meta name="description" content="AtTrack: Offline-first attendance, marks, custom criteria, WhatsApp summaries, and camera/file scanning app for teachers." />
+  <meta name="theme-color" content="#4f46e5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <link rel="icon" type="image/svg+xml" href="icons/attrack-logo.svg" />
+  <link rel="apple-touch-icon" href="icons/attrack-logo.svg" />
+  <link rel="stylesheet" href="styles.css" />
+  <script>
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      const m = document.createElement('link');
+      m.rel = 'manifest';
+      m.href = 'manifest.json';
+      document.head.appendChild(m);
+    }
+  </script>
+  <!-- OCR engine is loaded lazily on demand so dead/offline college networks never delay startup -->
+  <script defer src="js/store.js"></script>
+  <script defer src="js/scanner.js"></script>
+  <script defer src="js/importer.js"></script>
+  <script defer src="js/chatbot.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <img src="icons/attrack-logo.svg" alt="AtTrack logo" width="40" height="40" style="display:block;width:40px;height:40px;object-fit:cover;border-radius:10px" />
+        </div>
+        <div>
+          <div class="brand-name">AtTrack</div>
+          <div class="brand-sub">Attendance &amp; Marks Tracker</div>
+        </div>
+        <button class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close menu">&times;</button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-label-row">
+          <span class="sidebar-label">My Classes</span>
+          <button class="chip-btn" id="sidebarAddClassBtn" title="Add a new class">+ Class</button>
+        </div>
+        <div class="sidebar-classes" id="sidebarClassList"></div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Primary Navigation">
+        <button class="nav-item active" data-view="overview">
+          <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg></span>
+          <span>Overview</span>
+        </button>
+        <button class="nav-item" data-view="attendance">
+          <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+          <span>Attendance</span>
+        </button>
+        <button class="nav-item" data-view="students">
+          <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+          <span>Students &amp; Strength</span>
+        </button>
+        <button class="nav-item" data-view="marks">
+          <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg></span>
+          <span>Marks &amp; Criteria</span>
+        </button>
+        <button class="nav-item" data-view="reports">
+          <span class="nav-icon" aria-hidden="true"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></span>
+          <span>Reports &amp; Export</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="btn btn-scan-sidebar" id="sidebarScanBtn">
+          <span>&#128247;</span> Scan List / Marks
+        </button>
+        <div class="storage-pill" id="storageStatus">
+          <span class="dot-online"></span> Saved locally on device
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <!-- Top Bar with Many-Class Switcher -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open menu">&#9776;</button>
+          <div class="topbar-brand mobile-only">
+            <img src="icons/attrack-logo.svg" alt="AtTrack logo" width="28" height="28" style="display:block;width:28px;height:28px;border-radius:7px" />
+            <span class="topbar-brand-name">AtTrack</span>
+          </div>
+          <div class="many-classes-bar" aria-label="Quick Class Switcher">
+            <span class="many-classes-tag">Classes:</span>
+            <div class="class-pills-scroll" id="topClassPills"></div>
+            <button class="btn btn-primary btn-sm" id="topAddClassBtn">+ Add Class</button>
+            <button class="btn btn-ghost btn-sm" id="manageClassesBtn" title="View all classes">All Classes</button>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span class="network-pill" id="networkPill" title="Offline storage active">
+            <span class="dot-online" id="networkDot"></span>
+            <span id="networkText">Offline Ready</span>
+          </span>
+          <button class="btn btn-accent btn-sm" id="topScanBtn">&#128247; Camera Scan</button>
+        </div>
+      </header>
+
+      <!-- Active Class Context Banner -->
+      <section class="class-banner" id="classBanner"></section>
+
+      <!-- Main Dynamic View Container -->
+      <main class="content-area" id="mainContent"></main>
+    </div>
+  </div>
+
+  <!-- Modal Container -->
+  <div class="modal-backdrop hidden" id="modalBackdrop" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modalCard">
+      <div class="modal-header">
+        <h2 id="modalTitle">Modal</h2>
+        <button class="icon-btn" id="modalCloseBtn" aria-label="Close dialog">&times;</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,2526 @@
+(function (global) {
+  const Store = global.ClassStore;
+  const Scanner = global.ClassScanner;
+
+  let state = Store.loadState();
+  let searchQuery = '';
+  let attendanceFilter = 'ALL';
+  let scannerState = {
+    mode: 'students', // 'students' | 'marks'
+    hasImage: false,
+    rawText: '',
+    parsedStudents: [],
+    parsedMarks: [],
+    targetCriterionId: '',
+    newCriterionName: 'Scanned Test',
+    newCriterionMax: 20
+  };
+
+  const els = {
+    sidebar: document.getElementById('sidebar'),
+    openSidebarBtn: document.getElementById('openSidebarBtn'),
+    closeSidebarBtn: document.getElementById('closeSidebarBtn'),
+    sidebarClassList: document.getElementById('sidebarClassList'),
+    sidebarAddClassBtn: document.getElementById('sidebarAddClassBtn'),
+    sidebarScanBtn: document.getElementById('sidebarScanBtn'),
+    topClassPills: document.getElementById('topClassPills'),
+    topAddClassBtn: document.getElementById('topAddClassBtn'),
+    manageClassesBtn: document.getElementById('manageClassesBtn'),
+    topScanBtn: document.getElementById('topScanBtn'),
+    classBanner: document.getElementById('classBanner'),
+    mainContent: document.getElementById('mainContent'),
+    storageStatus: document.getElementById('storageStatus'),
+    networkPill: document.getElementById('networkPill'),
+    networkDot: document.getElementById('networkDot'),
+    networkText: document.getElementById('networkText'),
+    modalBackdrop: document.getElementById('modalBackdrop'),
+    modalTitle: document.getElementById('modalTitle'),
+    modalBody: document.getElementById('modalBody'),
+    modalCloseBtn: document.getElementById('modalCloseBtn'),
+    toastContainer: document.getElementById('toastContainer')
+  };
+
+  function escapeHTML(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function toast(message, type = 'info') {
+    const div = document.createElement('div');
+    div.className = `toast toast-${type}`;
+    div.textContent = message;
+    els.toastContainer.appendChild(div);
+    setTimeout(() => div.remove(), 3200);
+  }
+
+  function persist(silent = false, markEdited = !silent) {
+    if (markEdited) {
+      state.hasUserEdits = true;
+      state.isDemo = false;
+    }
+    const ok = Store.saveState(state);
+    if (ok) {
+      const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      els.storageStatus.innerHTML = `<span class="dot-online"></span> Saved offline · ${t}`;
+    } else if (!silent) {
+      toast('Warning: Could not save to device storage.', 'error');
+    }
+  }
+
+  function updateNetworkStatus() {
+    const online = navigator.onLine !== false;
+    if (!els.networkPill || !els.networkDot || !els.networkText) return;
+    els.networkPill.classList.toggle('is-offline', !online);
+    els.networkDot.className = online ? 'dot-online' : 'dot-offline';
+    els.networkText.textContent = online ? 'Online · Saved Offline' : 'Offline Mode · Saved in App';
+  }
+
+  async function saveBackupToDevice() {
+    state.lastBackupAt = new Date().toISOString();
+    state.backupSnoozedUntil = null;
+    const json = JSON.stringify(state, null, 2);
+    const filename = `attrack-offline-backup-${Store.todayISO()}.json`;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: filename,
+          types: [{ description: 'AtTrack Backup JSON', accept: { 'application/json': ['.json'] } }]
+        });
+        const writable = await handle.createWritable();
+        await writable.write(json);
+        await writable.close();
+        persist(true, false);
+        renderMainView();
+        toast('Backup saved directly to your device file!', 'success');
+        return;
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    persist(true, false);
+    downloadFile(filename, json, 'application/json');
+    renderMainView();
+    toast('Backup JSON downloaded to device.', 'success');
+  }
+
+  function downloadFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function openModal(title, html, onMount) {
+    els.modalTitle.textContent = title;
+    els.modalBody.innerHTML = html;
+    els.modalBackdrop.classList.remove('hidden');
+    if (onMount) onMount(els.modalBody);
+  }
+
+  function closeModal() {
+    Scanner.stopCamera();
+    els.modalBackdrop.classList.add('hidden');
+    els.modalBody.innerHTML = '';
+  }
+
+  function switchClass(classId) {
+    state.activeClassId = classId;
+    searchQuery = '';
+    attendanceFilter = 'ALL';
+    persist(true);
+    renderAll();
+  }
+
+  function switchView(view) {
+    state.activeView = view;
+    persist(true);
+    renderNav();
+    renderMainView();
+    els.sidebar.classList.remove('open');
+  }
+
+  function renderNav() {
+    document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.view === state.activeView);
+    });
+  }
+
+  function renderClassSwitchers() {
+    const classes = state.classes;
+    const activeId = state.activeClassId;
+
+    // Sidebar list
+    els.sidebarClassList.innerHTML = classes.map(cls => {
+      const count = (cls.students || []).length;
+      const strength = cls.strength || count;
+      return `
+        <button class="sidebar-class-btn ${cls.id === activeId ? 'active' : ''}" data-select-class="${escapeHTML(cls.id)}">
+          <span class="class-dot" style="background:${escapeHTML(cls.color || '#4f46e5')}"></span>
+          <div class="sidebar-class-meta">
+            <div class="sidebar-class-title">${escapeHTML(cls.name)}</div>
+            <div class="sidebar-class-sub">${escapeHTML(cls.institutionType)} · ${count}/${strength}</div>
+          </div>
+        </button>
+      `;
+    }).join('');
+
+    // Topbar "Many Classes" pills
+    els.topClassPills.innerHTML = classes.map(cls => {
+      const count = (cls.students || []).length;
+      return `
+        <button class="class-pill ${cls.id === activeId ? 'active' : ''}" data-select-class="${escapeHTML(cls.id)}">
+          <span class="class-dot" style="background:${escapeHTML(cls.color || '#4f46e5')}"></span>
+          <span>${escapeHTML(cls.name)}</span>
+          <span class="class-pill-count">${count}</span>
+        </button>
+      `;
+    }).join('');
+
+    document.querySelectorAll('[data-select-class]').forEach(btn => {
+      btn.addEventListener('click', () => switchClass(btn.dataset.selectClass));
+    });
+  }
+
+  function renderClassBanner() {
+    const cls = Store.getActiveClass(state);
+    if (!cls) {
+      els.classBanner.innerHTML = `
+        <div class="class-banner-left">
+          <div>
+            <h1 class="class-banner-title">No Classes Yet</h1>
+            <div class="class-banner-meta">Create your first class to start tracking attendance, marks, and criteria.</div>
+          </div>
+        </div>
+        <div class="class-banner-actions">
+          <button class="btn btn-primary" id="bannerAddClassBtn">+ Create First Class</button>
+        </div>
+      `;
+      document.getElementById('bannerAddClassBtn')?.addEventListener('click', () => openClassModal());
+      return;
+    }
+
+    const enrolled = (cls.students || []).length;
+    const strength = cls.strength || enrolled;
+    const initials = (cls.name || 'C').split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() || '').join('');
+
+    els.classBanner.innerHTML = `
+      <div class="class-banner-left">
+        <div class="class-badge-lg" style="background:${escapeHTML(cls.color || '#4f46e5')}">${escapeHTML(initials || 'C')}</div>
+        <div>
+          <h1 class="class-banner-title">${escapeHTML(cls.name)}</h1>
+          <div class="class-banner-meta">
+            <span class="meta-tag">${escapeHTML(cls.institutionType || 'Class')}</span>
+            ${cls.subject ? `<span>${escapeHTML(cls.subject)}</span>` : ''}
+            ${cls.section ? `<span>· ${escapeHTML(cls.section)}</span>` : ''}
+            ${cls.schedule ? `<span>· ${escapeHTML(cls.schedule)}</span>` : ''}
+            <span>· Strength: <strong>${enrolled}/${strength}</strong></span>
+          </div>
+        </div>
+      </div>
+      <div class="class-banner-actions no-print">
+        <button class="btn btn-sm" id="bannerTakeAttBtn">&#10003; Take Attendance</button>
+        <button class="btn btn-sm" id="bannerScanBtn">&#128247; Scan List / Marks</button>
+        <button class="btn btn-sm" id="bannerEditClassBtn">&#9998; Edit Class</button>
+      </div>
+    `;
+
+    document.getElementById('bannerTakeAttBtn')?.addEventListener('click', () => switchView('attendance'));
+    document.getElementById('bannerScanBtn')?.addEventListener('click', () => openScannerModal('students'));
+    document.getElementById('bannerEditClassBtn')?.addEventListener('click', () => openClassModal(cls));
+  }
+
+  function renderMainView() {
+    const cls = Store.getActiveClass(state);
+    if (!cls) {
+      els.mainContent.innerHTML = `
+        <div class="card">
+          <div class="empty-state">
+            <h3>Welcome to AtTrack</h3>
+            <p>Add a class for your school, college, coaching batch, or workshop to start tracking students.</p>
+            <button class="btn btn-primary" id="emptyCreateClassBtn">+ Add Your First Class</button>
+          </div>
+        </div>
+      `;
+      document.getElementById('emptyCreateClassBtn')?.addEventListener('click', () => openClassModal());
+      return;
+    }
+
+    switch (state.activeView) {
+      case 'attendance':
+        renderAttendanceView(cls);
+        break;
+      case 'students':
+        renderStudentsView(cls);
+        break;
+      case 'marks':
+        renderMarksView(cls);
+        break;
+      case 'reports':
+        renderReportsView(cls);
+        break;
+      case 'overview':
+      default:
+        renderOverviewView(cls);
+        break;
+    }
+  }
+
+  /* ==================== OVERVIEW VIEW ==================== */
+  function renderOverviewView(cls) {
+    const students = Store.sortStudents(cls.students || []);
+    const enrolled = students.length;
+    const strength = cls.strength || enrolled;
+    const attOverview = Store.getClassAttendanceOverview(cls);
+    const criteria = cls.criteria || [];
+
+    let markPctSum = 0;
+    let markPctCount = 0;
+    const attentionList = [];
+
+    for (const st of students) {
+      const att = Store.getStudentAttendanceStats(cls, st.id);
+      const mk = Store.getStudentMarksSummary(cls, st.id);
+      if (mk.finalPct !== null) {
+        markPctSum += mk.finalPct;
+        markPctCount++;
+      }
+      const lowAtt = att.percentage !== null && att.percentage < (cls.minAttendancePct ?? 75);
+      const lowMark = mk.finalPct !== null && mk.finalPct < 45;
+      if (lowAtt || lowMark) {
+        attentionList.push({ st, att, mk, lowAtt, lowMark });
+      }
+    }
+    const avgMarksPct = markPctCount > 0 ? Math.round(markPctSum / markPctCount) : null;
+
+    const recentSessions = Object.values(cls.attendance || {})
+      .sort((a, b) => (b.date + b.session).localeCompare(a.date + a.session))
+      .slice(0, 5);
+
+    const showBackupTip = Store.needsBackupReminder(state);
+
+    els.mainContent.innerHTML = `
+      ${showBackupTip ? `
+        <div class="toolbar no-print" style="background:var(--warning-soft);border-color:#fcd34d">
+          <div style="font-size:13px;color:#92400e">
+            <strong>Backup Reminder:</strong> Your attendance &amp; marks are stored locally on this device. Export a quick JSON backup to keep a safe copy.
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-primary btn-sm" id="ovBackupNowBtn">Backup Now</button>
+            <button class="btn btn-sm" id="ovSnoozeBackupBtn">Remind Later</button>
+          </div>
+        </div>
+      ` : ''}
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Enrolled / Strength</div>
+          <div class="stat-value">${enrolled} <span style="font-size:16px;color:var(--text-muted);font-weight:600">/ ${strength}</span></div>
+          <div class="stat-sub">${strength > enrolled ? `${strength - enrolled} seats remaining` : 'Roster filled'}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Average Attendance</div>
+          <div class="stat-value">${attOverview.averagePct !== null ? attOverview.averagePct + '%' : '—'}</div>
+          <div class="stat-sub">${attOverview.sessionCount} session(s) recorded</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Average Score</div>
+          <div class="stat-value">${avgMarksPct !== null ? avgMarksPct + '%' : '—'}</div>
+          <div class="stat-sub">${criteria.length} tracking criteria active</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Needs Attention</div>
+          <div class="stat-value" style="color:${attentionList.length ? 'var(--danger)' : 'var(--success)'}">${attentionList.length}</div>
+          <div class="stat-sub">Below ${cls.minAttendancePct ?? 75}% att. or 45% marks</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Quick Actions</h3>
+          </div>
+          <div class="card-body" style="display:flex;flex-wrap:wrap;gap:10px;">
+            <button class="btn btn-primary" data-quick-view="attendance">&#10003; Mark Today's Attendance</button>
+            <button class="btn btn-accent" id="ovScanStudentsBtn">&#128247; Scan Student List</button>
+            <button class="btn btn-accent" id="ovScanMarksBtn">&#128247; Scan Marks Sheet</button>
+            <button class="btn" data-quick-view="students">+ Add Students / Strength</button>
+            <button class="btn" data-quick-view="marks">+ Add Marks / Criteria</button>
+            <button class="btn" id="ovAddClassBtn">+ Add Another Class</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Recent Attendance Sessions</h3>
+            <button class="btn btn-sm" data-quick-view="attendance">Open Roll Call</button>
+          </div>
+          <div class="card-body">
+            ${recentSessions.length === 0 ? `
+              <div class="empty-state" style="padding:18px 8px">No attendance sessions recorded yet.</div>
+            ` : `
+              <table>
+                <thead>
+                  <tr><th>Date</th><th>Session</th><th>Present</th><th>Absent</th><th></th></tr>
+                </thead>
+                <tbody>
+                  ${recentSessions.map(s => {
+                    const vals = Object.values(s.records || {});
+                    const p = vals.filter(r => r.status === 'P' || r.status === 'L').length;
+                    const a = vals.filter(r => r.status === 'A').length;
+                    return `
+                      <tr>
+                        <td><strong>${escapeHTML(s.date)}</strong></td>
+                        <td>${escapeHTML(s.session)}</td>
+                        <td><span class="badge badge-success">${p}</span></td>
+                        <td><span class="badge badge-danger">${a}</span></td>
+                        <td><button class="btn btn-sm" data-jump-session="${escapeHTML(s.date)}::${escapeHTML(s.session)}">Edit</button></td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Criteria Configured (${criteria.length})</h3>
+            <button class="btn btn-sm" id="ovAddCriterionBtn">+ Add Criterion</button>
+          </div>
+          <div class="card-body">
+            ${criteria.length === 0 ? `
+              <div class="empty-state" style="padding:18px 8px">No grading criteria added yet.</div>
+            ` : `
+              <table>
+                <thead>
+                  <tr><th>Criterion</th><th>Category</th><th>Max Score</th><th>Weight</th></tr>
+                </thead>
+                <tbody>
+                  ${criteria.map(c => `
+                    <tr>
+                      <td><strong>${escapeHTML(c.name)}</strong></td>
+                      <td><span class="badge badge-neutral">${escapeHTML(c.category || 'General')}</span></td>
+                      <td>${c.type === 'numeric' ? c.maxScore : escapeHTML(c.type)}</td>
+                      <td>${c.weightPct ? c.weightPct + '%' : '—'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+            ${Number(cls.attendanceWeightPct) > 0 ? `<p style="margin:10px 0 0;font-size:12px;color:var(--text-muted)">Attendance contributes <strong>${cls.attendanceWeightPct}%</strong> to final weighted score.</p>` : ''}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Students Needing Attention</h3>
+          </div>
+          <div class="card-body">
+            ${attentionList.length === 0 ? `
+              <div class="empty-state" style="padding:18px 8px">All students are currently above minimum thresholds!</div>
+            ` : `
+              <table>
+                <thead>
+                  <tr><th>Student</th><th>Attendance</th><th>Score</th></tr>
+                </thead>
+                <tbody>
+                  ${attentionList.map(item => `
+                    <tr>
+                      <td>
+                        <button class="btn btn-ghost btn-sm" data-open-student="${escapeHTML(item.st.id)}" style="padding:2px 6px">
+                          ${escapeHTML(item.st.rollNo ? item.st.rollNo + ' · ' : '')}${escapeHTML(item.st.name)}
+                        </button>
+                      </td>
+                      <td>${item.att.percentage !== null ? `<span class="badge ${item.lowAtt ? 'badge-danger' : 'badge-success'}">${item.att.percentage}%</span>` : '—'}</td>
+                      <td>${item.mk.finalPct !== null ? `<span class="badge ${item.lowMark ? 'badge-danger' : 'badge-info'}">${item.mk.finalPct}%</span>` : '—'}</td>
+                    </tr>
+                  `).join('')}
+                </tbody>
+              </table>
+            `}
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('ovBackupNowBtn')?.addEventListener('click', saveBackupToDevice);
+    document.getElementById('ovSnoozeBackupBtn')?.addEventListener('click', () => {
+      state.backupSnoozedUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+      persist(true, false);
+      renderOverviewView(cls);
+    });
+    els.mainContent.querySelectorAll('[data-quick-view]').forEach(btn => {
+      btn.addEventListener('click', () => switchView(btn.dataset.quickView));
+    });
+    document.getElementById('ovScanStudentsBtn')?.addEventListener('click', () => openScannerModal('students'));
+    document.getElementById('ovScanMarksBtn')?.addEventListener('click', () => openScannerModal('marks'));
+    document.getElementById('ovAddClassBtn')?.addEventListener('click', () => openClassModal());
+    document.getElementById('ovAddCriterionBtn')?.addEventListener('click', () => openCriterionModal(cls));
+    els.mainContent.querySelectorAll('[data-jump-session]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const [date, session] = btn.dataset.jumpSession.split('::');
+        state.selectedDate = date;
+        state.selectedSession = session;
+        switchView('attendance');
+      });
+    });
+    els.mainContent.querySelectorAll('[data-open-student]').forEach(btn => {
+      btn.addEventListener('click', () => openStudentProfileModal(cls, btn.dataset.openStudent));
+    });
+  }
+
+  /* ==================== ATTENDANCE VIEW ==================== */
+  function renderAttendanceView(cls) {
+    const students = Store.sortStudents(cls.students || []);
+    const sessionKey = Store.getSessionKey(state.selectedDate, state.selectedSession);
+    const sessionObj = (cls.attendance || {})[sessionKey] || {
+      date: state.selectedDate,
+      session: state.selectedSession,
+      records: {}
+    };
+
+    const existingSessions = Object.values(cls.attendance || {})
+      .sort((a, b) => (b.date + b.session).localeCompare(a.date + a.session));
+
+    // Counts for active session
+    let pCount = 0, aCount = 0, lCount = 0, eCount = 0, uCount = 0;
+    for (const st of students) {
+      const status = sessionObj.records?.[st.id]?.status || '';
+      if (status === 'P') pCount++;
+      else if (status === 'A') aCount++;
+      else if (status === 'L') lCount++;
+      else if (status === 'E') eCount++;
+      else uCount++;
+    }
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = students.filter(st => {
+      const recStatus = sessionObj.records?.[st.id]?.status || 'UNMARKED';
+      if (attendanceFilter !== 'ALL' && recStatus !== attendanceFilter) return false;
+      if (!q) return true;
+      return (
+        (st.name || '').toLowerCase().includes(q) ||
+        (st.rollNo || '').toLowerCase().includes(q) ||
+        (st.tag || '').toLowerCase().includes(q)
+      );
+    });
+
+    els.mainContent.innerHTML = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <div class="field">
+            <label for="attDateInput">Date</label>
+            <input type="date" id="attDateInput" class="input" value="${escapeHTML(state.selectedDate)}" />
+          </div>
+          <div class="field">
+            <label for="attSessionInput">Session / Period</label>
+            <input type="text" id="attSessionInput" class="input" list="sessionPresets" value="${escapeHTML(state.selectedSession)}" placeholder="e.g. Morning, Lecture 1" style="width:160px" />
+            <datalist id="sessionPresets">
+              <option value="Morning"></option>
+              <option value="Afternoon"></option>
+              <option value="Lecture 1"></option>
+              <option value="Lecture 2"></option>
+              <option value="Lab"></option>
+              <option value="Evening Batch"></option>
+            </datalist>
+          </div>
+          ${existingSessions.length ? `
+            <div class="field">
+              <label for="attJumpSelect">Recorded Sessions (${existingSessions.length})</label>
+              <select id="attJumpSelect" class="select">
+                <option value="">Jump to saved session...</option>
+                ${existingSessions.map(s => {
+                  const k = Store.getSessionKey(s.date, s.session);
+                  return `<option value="${escapeHTML(k)}" ${k === sessionKey ? 'selected' : ''}>${escapeHTML(s.date)} · ${escapeHTML(s.session)}</option>`;
+                }).join('')}
+              </select>
+            </div>
+          ` : ''}
+        </div>
+        <div class="toolbar-group">
+          <button class="btn btn-success btn-sm" id="markAllPresentBtn">&#10003; Mark All Present</button>
+          <button class="btn btn-sm" id="markRemainingPresentBtn">Fill Unmarked Present</button>
+          <button class="btn btn-primary btn-sm" id="attChatbotSummaryBtn">&#128172; WhatsApp / Share Summary</button>
+          <button class="btn btn-sm" id="clearSessionBtn">Clear Session</button>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-label">Present</div><div class="stat-value" id="attStatP" style="color:var(--success)">${pCount}</div></div>
+        <div class="stat-card"><div class="stat-label">Absent</div><div class="stat-value" id="attStatA" style="color:var(--danger)">${aCount}</div></div>
+        <div class="stat-card"><div class="stat-label">Late</div><div class="stat-value" id="attStatL" style="color:var(--warning)">${lCount}</div></div>
+        <div class="stat-card"><div class="stat-label">Excused / Unmarked</div><div class="stat-value" id="attStatEU">${eCount} <span style="font-size:15px;color:var(--text-muted)">/ ${uCount}</span></div></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="toolbar-group">
+            <input type="search" id="attSearchInput" name="attSearchInput" aria-label="Search attendance list" class="input" placeholder="Search roll no or name..." value="${escapeHTML(searchQuery)}" />
+            <select id="attFilterSelect" name="attFilterSelect" aria-label="Filter attendance status" class="select">
+              <option value="ALL" ${attendanceFilter === 'ALL' ? 'selected' : ''}>All (${students.length})</option>
+              <option value="P" ${attendanceFilter === 'P' ? 'selected' : ''}>Present (${pCount})</option>
+              <option value="A" ${attendanceFilter === 'A' ? 'selected' : ''}>Absent (${aCount})</option>
+              <option value="L" ${attendanceFilter === 'L' ? 'selected' : ''}>Late (${lCount})</option>
+              <option value="E" ${attendanceFilter === 'E' ? 'selected' : ''}>Excused (${eCount})</option>
+              <option value="UNMARKED" ${attendanceFilter === 'UNMARKED' ? 'selected' : ''}>Unmarked (${uCount})</option>
+            </select>
+          </div>
+          <div style="font-size:12px;color:var(--text-muted)">
+            P = Present · A = Absent · L = Late · E = Excused
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${students.length === 0 ? `
+            <div class="empty-state">
+              <h3>No students in this class yet</h3>
+              <p>Add students manually or scan a class list with your camera.</p>
+              <button class="btn btn-primary" id="attGoStudentsBtn">Go to Students &amp; Strength</button>
+            </div>
+          ` : `
+            <table>
+              <thead>
+                <tr>
+                  <th>Roll No</th>
+                  <th>Student Name</th>
+                  <th>Status</th>
+                  <th>Session Remark</th>
+                  <th>Overall %</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${filtered.map(st => {
+                  const rec = sessionObj.records?.[st.id] || { status: '', note: '' };
+                  const stats = Store.getStudentAttendanceStats(cls, st.id);
+                  const minReq = cls.minAttendancePct ?? 75;
+                  const low = stats.percentage !== null && stats.percentage < minReq;
+                  return `
+                    <tr>
+                      <td><strong>${escapeHTML(st.rollNo || '—')}</strong></td>
+                      <td>
+                        <button class="btn btn-ghost btn-sm" data-open-student="${escapeHTML(st.id)}" style="padding:2px 6px;font-weight:600">
+                          ${escapeHTML(st.name)}
+                        </button>
+                        ${st.tag ? `<span class="badge badge-neutral">${escapeHTML(st.tag)}</span>` : ''}
+                      </td>
+                      <td>
+                        <div class="att-btn-group">
+                          ${['P', 'A', 'L', 'E'].map(code => `
+                            <button class="att-btn ${rec.status === code ? 'active' : ''}" data-att-student="${escapeHTML(st.id)}" data-status="${code}">${code}</button>
+                          `).join('')}
+                        </div>
+                      </td>
+                      <td>
+                        <input type="text" class="input" style="padding:4px 8px;width:160px" name="attNote_${escapeHTML(st.id)}" aria-label="Session remark for ${escapeHTML(st.name)}" placeholder="Optional note..." value="${escapeHTML(rec.note || '')}" data-att-note="${escapeHTML(st.id)}" />
+                      </td>
+                      <td data-att-overall="${escapeHTML(st.id)}">
+                        ${stats.percentage === null ? '<span class="badge badge-neutral">No data</span>' : `
+                          <span class="badge ${low ? 'badge-danger' : 'badge-success'}">${stats.percentage}% (${stats.present + stats.late}/${stats.present + stats.absent + stats.late})</span>
+                        `}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          `}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('attDateInput')?.addEventListener('change', e => {
+      state.selectedDate = e.target.value || Store.todayISO();
+      persist(true);
+      if (global.ClassChatbot) global.ClassChatbot.refreshContext();
+      renderAttendanceView(cls);
+    });
+
+    document.getElementById('attSessionInput')?.addEventListener('change', e => {
+      state.selectedSession = e.target.value.trim() || 'Morning';
+      persist(true);
+      if (global.ClassChatbot) global.ClassChatbot.refreshContext();
+      renderAttendanceView(cls);
+    });
+
+    document.getElementById('attJumpSelect')?.addEventListener('change', e => {
+      if (!e.target.value) return;
+      const [d, s] = e.target.value.split('::');
+      state.selectedDate = d;
+      state.selectedSession = s;
+      persist(true);
+      renderAttendanceView(cls);
+    });
+
+    document.getElementById('attSearchInput')?.addEventListener('input', e => {
+      searchQuery = e.target.value;
+      renderAttendanceView(cls);
+      const inp = document.getElementById('attSearchInput');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+
+    document.getElementById('attFilterSelect')?.addEventListener('change', e => {
+      attendanceFilter = e.target.value;
+      renderAttendanceView(cls);
+    });
+
+    document.getElementById('attGoStudentsBtn')?.addEventListener('click', () => switchView('students'));
+
+    function ensureSession() {
+      if (!cls.attendance) cls.attendance = {};
+      if (!cls.attendance[sessionKey]) {
+        cls.attendance[sessionKey] = {
+          date: state.selectedDate,
+          session: state.selectedSession,
+          records: {}
+        };
+      }
+      return cls.attendance[sessionKey];
+    }
+
+    document.getElementById('markAllPresentBtn')?.addEventListener('click', () => {
+      const sess = ensureSession();
+      for (const st of students) {
+        const prevNote = sess.records[st.id]?.note || '';
+        sess.records[st.id] = { status: 'P', note: prevNote };
+      }
+      persist();
+      toast(`Marked all ${students.length} students Present.`, 'success');
+      renderAttendanceView(cls);
+    });
+
+    document.getElementById('markRemainingPresentBtn')?.addEventListener('click', () => {
+      const sess = ensureSession();
+      let changed = 0;
+      for (const st of students) {
+        if (!sess.records[st.id] || !sess.records[st.id].status) {
+          sess.records[st.id] = { status: 'P', note: '' };
+          changed++;
+        }
+      }
+      persist();
+      toast(`Marked ${changed} unmarked student(s) Present.`, 'success');
+      renderAttendanceView(cls);
+    });
+
+    document.getElementById('attChatbotSummaryBtn')?.addEventListener('click', () => {
+      if (global.ClassChatbot) global.ClassChatbot.openWithSummary('both');
+    });
+
+    document.getElementById('clearSessionBtn')?.addEventListener('click', () => {
+      if (cls.attendance && cls.attendance[sessionKey]) {
+        delete cls.attendance[sessionKey];
+        persist();
+        toast('Session attendance cleared.', 'info');
+        renderAttendanceView(cls);
+      }
+    });
+
+    function refreshAttendanceCountsInPlace() {
+      const sess = cls.attendance?.[sessionKey];
+      let p = 0, a = 0, l = 0, e = 0, u = 0;
+      for (const st of students) {
+        const s = sess?.records?.[st.id]?.status || '';
+        if (s === 'P') p++;
+        else if (s === 'A') a++;
+        else if (s === 'L') l++;
+        else if (s === 'E') e++;
+        else u++;
+      }
+      const elP = document.getElementById('attStatP');
+      const elA = document.getElementById('attStatA');
+      const elL = document.getElementById('attStatL');
+      const elEU = document.getElementById('attStatEU');
+      if (elP) elP.textContent = p;
+      if (elA) elA.textContent = a;
+      if (elL) elL.textContent = l;
+      if (elEU) elEU.innerHTML = `${e} <span style="font-size:15px;color:var(--text-muted)">/ ${u}</span>`;
+
+      const sel = document.getElementById('attFilterSelect');
+      if (sel && sel.options.length >= 6) {
+        sel.options[0].text = `All (${students.length})`;
+        sel.options[1].text = `Present (${p})`;
+        sel.options[2].text = `Absent (${a})`;
+        sel.options[3].text = `Late (${l})`;
+        sel.options[4].text = `Excused (${e})`;
+        sel.options[5].text = `Unmarked (${u})`;
+      }
+    }
+
+    els.mainContent.querySelectorAll('[data-att-student]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const stId = btn.dataset.attStudent;
+        const status = btn.dataset.status;
+        const sess = ensureSession();
+        const prev = sess.records[stId] || { status: '', note: '' };
+        const nextStatus = prev.status === status ? '' : status;
+        sess.records[stId] = {
+          status: nextStatus,
+          note: prev.note || ''
+        };
+        persist(true, true);
+
+        if (attendanceFilter !== 'ALL') {
+          const y = window.scrollY;
+          renderAttendanceView(cls);
+          window.scrollTo(0, y);
+          return;
+        }
+
+        // In-place DOM update: zero scroll-jump for large rosters
+        els.mainContent.querySelectorAll(`[data-att-student="${stId}"]`).forEach(b => {
+          b.classList.toggle('active', b.dataset.status === nextStatus);
+        });
+        const overallCell = els.mainContent.querySelector(`[data-att-overall="${stId}"]`);
+        if (overallCell) {
+          const stats = Store.getStudentAttendanceStats(cls, stId);
+          const minReq = cls.minAttendancePct ?? 75;
+          const low = stats.percentage !== null && stats.percentage < minReq;
+          overallCell.innerHTML = stats.percentage === null
+            ? '<span class="badge badge-neutral">No data</span>'
+            : `<span class="badge ${low ? 'badge-danger' : 'badge-success'}">${stats.percentage}% (${stats.present + stats.late}/${stats.present + stats.absent + stats.late})</span>`;
+        }
+        refreshAttendanceCountsInPlace();
+      });
+    });
+
+    els.mainContent.querySelectorAll('[data-att-note]').forEach(inp => {
+      inp.addEventListener('change', () => {
+        const stId = inp.dataset.attNote;
+        const sess = ensureSession();
+        const prev = sess.records[stId] || { status: '', note: '' };
+        sess.records[stId] = { status: prev.status, note: inp.value.trim() };
+        persist(true, true);
+      });
+    });
+
+    els.mainContent.querySelectorAll('[data-open-student]').forEach(btn => {
+      btn.addEventListener('click', () => openStudentProfileModal(cls, btn.dataset.openStudent));
+    });
+  }
+
+  /* ==================== STUDENTS & STRENGTH VIEW ==================== */
+  function renderStudentsView(cls) {
+    const students = Store.sortStudents(cls.students || []);
+    const enrolled = students.length;
+    const strength = cls.strength || enrolled;
+    const fillPct = strength > 0 ? Math.min(100, Math.round((enrolled / strength) * 100)) : 100;
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = students.filter(st => {
+      if (!q) return true;
+      return (
+        (st.name || '').toLowerCase().includes(q) ||
+        (st.rollNo || '').toLowerCase().includes(q) ||
+        (st.tag || '').toLowerCase().includes(q) ||
+        (st.contact || '').toLowerCase().includes(q)
+      );
+    });
+
+    els.mainContent.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Class Strength &amp; Quick Roster Tools</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">
+              Enrolled <strong>${enrolled}</strong> of Target Strength <strong>${strength}</strong> (${fillPct}%)
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <label for="classStrengthInput" style="font-size:12px;font-weight:600;color:var(--text-muted)">Target Strength:</label>
+            <input type="number" id="classStrengthInput" name="classStrengthInput" class="input" min="1" max="1000" value="${escapeHTML(strength)}" style="width:82px" />
+            <button class="btn btn-sm" id="generateRollListBtn">Generate 1..N Rolls</button>
+            <button class="btn btn-sm" id="bulkPasteStudentsBtn">Bulk Paste / CSV</button>
+            <button class="btn btn-sm" id="importFileFolderBtn">&#128193; Upload File / Folder</button>
+            <button class="btn btn-accent btn-sm" id="studentsScanBtn">&#128247; Camera Scan List</button>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="progress-bar" style="margin-bottom:14px">
+            <div class="progress-fill" style="width:${fillPct}%"></div>
+          </div>
+
+          <form id="quickAddStudentForm" class="toolbar-group" style="background:var(--surface-alt);padding:12px;border-radius:10px;border:1px solid var(--border)">
+            <input type="text" id="qaRoll" name="qaRoll" aria-label="Roll number" class="input" placeholder="Roll No (auto)" style="width:120px" />
+            <input type="text" id="qaName" name="qaName" aria-label="Student full name" class="input" placeholder="Student Full Name *" required style="flex:1;min-width:190px" />
+            <input type="text" id="qaTag" name="qaTag" aria-label="Group or tag" class="input" placeholder="Group / Tag (optional)" style="width:150px" />
+            <input type="text" id="qaContact" name="qaContact" aria-label="Phone or email" class="input" placeholder="Phone / Email (optional)" style="width:170px" />
+            <button type="submit" class="btn btn-primary">+ Add Student</button>
+          </form>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Student List (${filtered.length})</h3>
+          <div class="toolbar-group">
+            <input type="search" id="studentSearchInput" name="studentSearchInput" aria-label="Search students" class="input" placeholder="Search roll, name, tag..." value="${escapeHTML(searchQuery)}" />
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${filtered.length === 0 ? `
+            <div class="empty-state">
+              <h3>No matching students</h3>
+              <p>Use the Quick Add bar above, paste a list, generate by strength, or scan a register with your camera.</p>
+            </div>
+          ` : `
+            <table>
+              <thead>
+                <tr>
+                  <th>Roll No</th>
+                  <th>Name</th>
+                  <th>Tag / Group</th>
+                  <th>Contact</th>
+                  <th>Attendance</th>
+                  <th>Overall Score</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${filtered.map(st => {
+                  const att = Store.getStudentAttendanceStats(cls, st.id);
+                  const mk = Store.getStudentMarksSummary(cls, st.id);
+                  return `
+                    <tr>
+                      <td><strong>${escapeHTML(st.rollNo || '—')}</strong></td>
+                      <td>
+                        <button class="btn btn-ghost btn-sm" data-open-student="${escapeHTML(st.id)}" style="padding:2px 6px;font-weight:700">
+                          ${escapeHTML(st.name)}
+                        </button>
+                      </td>
+                      <td>${st.tag ? `<span class="badge badge-neutral">${escapeHTML(st.tag)}</span>` : '—'}</td>
+                      <td>${escapeHTML(st.contact || '—')}</td>
+                      <td>${att.percentage !== null ? `<span class="badge ${att.percentage < (cls.minAttendancePct ?? 75) ? 'badge-danger' : 'badge-success'}">${att.percentage}%</span>` : '—'}</td>
+                      <td>${mk.finalPct !== null ? `<span class="badge badge-info">${mk.finalPct}% (${mk.grade})</span>` : '—'}</td>
+                      <td>
+                        <div class="toolbar-group" style="gap:4px">
+                          <button class="btn btn-sm" data-open-student="${escapeHTML(st.id)}">Details</button>
+                          <button class="btn btn-sm" style="color:var(--danger)" data-delete-student="${escapeHTML(st.id)}">Remove</button>
+                        </div>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          `}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('classStrengthInput')?.addEventListener('change', e => {
+      const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+      cls.strength = val;
+      persist();
+      renderClassBanner();
+      renderClassSwitchers();
+      renderStudentsView(cls);
+      toast(`Class strength updated to ${val}.`, 'success');
+    });
+
+    document.getElementById('generateRollListBtn')?.addEventListener('click', () => openGenerateByStrengthModal(cls));
+    document.getElementById('bulkPasteStudentsBtn')?.addEventListener('click', () => openBulkPasteModal(cls));
+    document.getElementById('importFileFolderBtn')?.addEventListener('click', () => openFileFolderImportModal(cls));
+    document.getElementById('studentsScanBtn')?.addEventListener('click', () => openScannerModal('students'));
+
+    document.getElementById('quickAddStudentForm')?.addEventListener('submit', e => {
+      e.preventDefault();
+      const rollInput = document.getElementById('qaRoll').value.trim();
+      const name = document.getElementById('qaName').value.trim();
+      const tag = document.getElementById('qaTag').value.trim();
+      const contact = document.getElementById('qaContact').value.trim();
+      if (!name) return;
+
+      const nextRoll = rollInput || String((cls.students?.length || 0) + 1);
+      cls.students.push({
+        id: Store.uid('st'),
+        rollNo: nextRoll,
+        name,
+        tag,
+        contact,
+        notes: ''
+      });
+      if (cls.students.length > (cls.strength || 0)) {
+        cls.strength = cls.students.length;
+      }
+      persist();
+      toast(`Added ${name} (Roll ${nextRoll}).`, 'success');
+      renderClassBanner();
+      renderClassSwitchers();
+      renderStudentsView(cls);
+    });
+
+    document.getElementById('studentSearchInput')?.addEventListener('input', e => {
+      searchQuery = e.target.value;
+      renderStudentsView(cls);
+      const inp = document.getElementById('studentSearchInput');
+      if (inp) {
+        inp.focus();
+        inp.setSelectionRange(inp.value.length, inp.value.length);
+      }
+    });
+
+    els.mainContent.querySelectorAll('[data-open-student]').forEach(btn => {
+      btn.addEventListener('click', () => openStudentProfileModal(cls, btn.dataset.openStudent));
+    });
+
+    els.mainContent.querySelectorAll('[data-delete-student]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const stId = btn.dataset.deleteStudent;
+        const st = cls.students.find(s => s.id === stId);
+        if (!st) return;
+        cls.students = cls.students.filter(s => s.id !== stId);
+        persist();
+        toast(`Removed ${st.name}.`, 'info');
+        renderClassBanner();
+        renderClassSwitchers();
+        renderStudentsView(cls);
+      });
+    });
+  }
+
+  /* ==================== MARKS & CRITERIA VIEW ==================== */
+  function renderMarksView(cls) {
+    const students = Store.sortStudents(cls.students || []);
+    const criteria = cls.criteria || [];
+
+    els.mainContent.innerHTML = `
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <button class="btn btn-primary btn-sm" id="addCriterionBtn">+ Add Criterion / Exam</button>
+          <button class="btn btn-accent btn-sm" id="scanMarksBtn">&#128247; Scan Marks Sheet</button>
+          <button class="btn btn-sm" id="attWeightBtn">Attendance Weight: ${cls.attendanceWeightPct || 0}%</button>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted)">
+          Type marks directly in cells — auto-saves immediately.
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Marks &amp; Criteria Matrix</h3>
+          <div style="font-size:12px;color:var(--text-muted)">
+            ${criteria.length} criteria · ${students.length} students
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${students.length === 0 ? `
+            <div class="empty-state">
+              <h3>No students in this class</h3>
+              <p>Add students first before entering marks.</p>
+              <button class="btn btn-primary" id="marksGoStudentsBtn">Add Students</button>
+            </div>
+          ` : `
+            <table>
+              <thead>
+                <tr>
+                  <th>Roll</th>
+                  <th>Student Name</th>
+                  <th>Att %</th>
+                  ${criteria.map(cr => `
+                    <th>
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <span>${escapeHTML(cr.name)}</span>
+                        <button class="chip-btn" style="background:#fff;color:#0f172a;border-color:var(--border-strong)" data-edit-criterion="${escapeHTML(cr.id)}" title="Edit criterion">&#9998;</button>
+                      </div>
+                      <div style="font-weight:500;font-size:10px;color:var(--text-muted);text-transform:none">
+                        ${cr.type === 'numeric' ? `Max ${cr.maxScore}` : cr.type} · Wt ${cr.weightPct || 0}%
+                      </div>
+                    </th>
+                  `).join('')}
+                  <th>Final %</th>
+                  <th>Grade</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${students.map(st => {
+                  const att = Store.getStudentAttendanceStats(cls, st.id);
+                  const summary = Store.getStudentMarksSummary(cls, st.id);
+                  return `
+                    <tr>
+                      <td><strong>${escapeHTML(st.rollNo || '—')}</strong></td>
+                      <td>
+                        <button class="btn btn-ghost btn-sm" data-open-student="${escapeHTML(st.id)}" style="padding:2px 6px;font-weight:600">
+                          ${escapeHTML(st.name)}
+                        </button>
+                      </td>
+                      <td>${att.percentage !== null ? `${att.percentage}%` : '—'}</td>
+                      ${criteria.map(cr => {
+                        const key = `${st.id}::${cr.id}`;
+                        const val = cls.marks?.[key]?.value ?? '';
+                        if (cr.type === 'passfail') {
+                          return `
+                            <td>
+                              <select class="select" style="padding:4px 6px" name="mk_${escapeHTML(key)}" aria-label="${escapeHTML(cr.name)} for ${escapeHTML(st.name)}" data-mark-cell="${escapeHTML(key)}" data-mark-type="passfail">
+                                <option value="" ${val === '' ? 'selected' : ''}>—</option>
+                                <option value="Pass" ${val === 'Pass' ? 'selected' : ''}>Pass</option>
+                                <option value="Fail" ${val === 'Fail' ? 'selected' : ''}>Fail</option>
+                                <option value="Exempt" ${val === 'Exempt' ? 'selected' : ''}>Exempt</option>
+                              </select>
+                            </td>
+                          `;
+                        }
+                        if (cr.type === 'grade') {
+                          return `
+                            <td>
+                              <input type="text" class="score-input" name="mk_${escapeHTML(key)}" aria-label="${escapeHTML(cr.name)} for ${escapeHTML(st.name)}" placeholder="A / B" value="${escapeHTML(val)}" data-mark-cell="${escapeHTML(key)}" data-mark-type="grade" />
+                            </td>
+                          `;
+                        }
+                        return `
+                          <td>
+                            <input type="number" step="0.5" min="0" max="${escapeHTML(cr.maxScore)}" class="score-input" name="mk_${escapeHTML(key)}" aria-label="${escapeHTML(cr.name)} for ${escapeHTML(st.name)}" placeholder="—" value="${escapeHTML(val)}" data-mark-cell="${escapeHTML(key)}" data-mark-type="numeric" data-student-id="${escapeHTML(st.id)}" />
+                          </td>
+                        `;
+                      }).join('')}
+                      <td data-summary-pct="${escapeHTML(st.id)}">
+                        ${summary.finalPct !== null ? `<strong>${summary.finalPct}%</strong>` : '—'}
+                      </td>
+                      <td data-summary-grade="${escapeHTML(st.id)}">
+                        <span class="badge ${summary.finalPct !== null && summary.finalPct < 45 ? 'badge-danger' : 'badge-info'}">${escapeHTML(summary.grade)}</span>
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          `}
+        </div>
+      </div>
+    `;
+
+    document.getElementById('addCriterionBtn')?.addEventListener('click', () => openCriterionModal(cls));
+    document.getElementById('scanMarksBtn')?.addEventListener('click', () => openScannerModal('marks'));
+    document.getElementById('marksGoStudentsBtn')?.addEventListener('click', () => switchView('students'));
+    document.getElementById('attWeightBtn')?.addEventListener('click', () => openClassModal(cls));
+
+    els.mainContent.querySelectorAll('[data-edit-criterion]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const cr = cls.criteria.find(c => c.id === btn.dataset.editCriterion);
+        if (cr) openCriterionModal(cls, cr);
+      });
+    });
+
+    els.mainContent.querySelectorAll('[data-mark-cell]').forEach(input => {
+      const handler = () => {
+        const key = input.dataset.markCell;
+        const type = input.dataset.markType;
+        if (!cls.marks) cls.marks = {};
+
+        let val = input.value.trim();
+        if (type === 'numeric' && val !== '') {
+          val = Number(val);
+          if (Number.isNaN(val)) return;
+        }
+        cls.marks[key] = { value: val, note: cls.marks[key]?.note || '' };
+        persist(true, true);
+
+        const stId = input.dataset.studentId;
+        if (stId) {
+          const summary = Store.getStudentMarksSummary(cls, stId);
+          const pctCell = els.mainContent.querySelector(`[data-summary-pct="${stId}"]`);
+          const gradeCell = els.mainContent.querySelector(`[data-summary-grade="${stId}"]`);
+          if (pctCell) pctCell.innerHTML = summary.finalPct !== null ? `<strong>${summary.finalPct}%</strong>` : '—';
+          if (gradeCell) gradeCell.innerHTML = `<span class="badge ${summary.finalPct !== null && summary.finalPct < 45 ? 'badge-danger' : 'badge-info'}">${escapeHTML(summary.grade)}</span>`;
+        }
+      };
+      input.addEventListener('change', handler);
+      if (input.tagName === 'INPUT') input.addEventListener('input', handler);
+    });
+
+    els.mainContent.querySelectorAll('[data-open-student]').forEach(btn => {
+      btn.addEventListener('click', () => openStudentProfileModal(cls, btn.dataset.openStudent));
+    });
+  }
+
+  /* ==================== REPORTS & EXPORT VIEW ==================== */
+  function renderReportsView(cls) {
+    const students = Store.sortStudents(cls.students || []);
+    const criteria = cls.criteria || [];
+
+    els.mainContent.innerHTML = `
+      <div class="toolbar no-print">
+        <div class="toolbar-group">
+          <button class="btn btn-primary btn-sm" id="exportFullCsvBtn">Export Full Gradebook &amp; Attendance (CSV)</button>
+          <button class="btn btn-sm" id="exportAttRegisterBtn">Export Attendance Register (CSV)</button>
+          <button class="btn btn-sm" id="printReportBtn">Print / Save PDF</button>
+        </div>
+        <div class="toolbar-group">
+          <button class="btn btn-sm" id="backupJsonBtn">Backup All Classes (JSON)</button>
+          <label class="btn btn-sm" style="cursor:pointer">
+            Restore JSON
+            <input type="file" id="restoreJsonInput" accept=".json,application/json" class="hidden" />
+          </label>
+          <button class="btn btn-sm" style="color:var(--danger)" id="resetAppBtn">Start Fresh / Clear Data</button>
+        </div>
+      </div>
+
+      <div class="card no-print" id="offlineVaultCard">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Offline Storage &amp; Saved Scan Queue</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px" id="offlineVaultSummary">
+              Checking offline storage...
+            </div>
+          </div>
+          <div class="toolbar-group">
+            <button class="btn btn-sm" id="saveDeviceBackupBtn">Save Backup File to Device</button>
+          </div>
+        </div>
+        <div class="card-body" id="offlineScanQueueBody">
+          <div style="color:var(--text-muted);font-size:12px">Loading offline scan queue...</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">${escapeHTML(cls.name)} — Consolidated Summary Report</h3>
+          <span style="font-size:12px;color:var(--text-muted)">Generated ${new Date().toLocaleDateString()}</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Roll</th>
+                <th>Name</th>
+                <th>P</th>
+                <th>A</th>
+                <th>L</th>
+                <th>E</th>
+                <th>Att %</th>
+                ${criteria.map(c => `<th>${escapeHTML(c.name)}</th>`).join('')}
+                <th>Overall %</th>
+                <th>Grade</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${students.map(st => {
+                const att = Store.getStudentAttendanceStats(cls, st.id);
+                const mk = Store.getStudentMarksSummary(cls, st.id);
+                return `
+                  <tr>
+                    <td><strong>${escapeHTML(st.rollNo || '—')}</strong></td>
+                    <td>${escapeHTML(st.name)}</td>
+                    <td>${att.present}</td>
+                    <td>${att.absent}</td>
+                    <td>${att.late}</td>
+                    <td>${att.excused}</td>
+                    <td><strong>${att.percentage !== null ? att.percentage + '%' : '—'}</strong></td>
+                    ${criteria.map(c => {
+                      const v = cls.marks?.[`${st.id}::${c.id}`]?.value;
+                      return `<td>${v !== undefined && v !== '' ? escapeHTML(v) : '—'}</td>`;
+                    }).join('')}
+                    <td><strong>${mk.finalPct !== null ? mk.finalPct + '%' : '—'}</strong></td>
+                    <td><span class="badge badge-info">${escapeHTML(mk.grade)}</span></td>
+                  </tr>
+                `;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+
+    const safeSlug = (cls.name || 'class').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+
+    document.getElementById('exportFullCsvBtn')?.addEventListener('click', () => {
+      const csv = Store.buildClassReportCSV(cls);
+      downloadFile(`${safeSlug}-full-report.csv`, csv, 'text/csv;charset=utf-8;');
+      toast('Full report CSV downloaded.', 'success');
+    });
+
+    document.getElementById('exportAttRegisterBtn')?.addEventListener('click', () => {
+      const csv = Store.buildAttendanceRegisterCSV(cls);
+      downloadFile(`${safeSlug}-attendance-register.csv`, csv, 'text/csv;charset=utf-8;');
+      toast('Attendance register CSV downloaded.', 'success');
+    });
+
+    document.getElementById('printReportBtn')?.addEventListener('click', () => window.print());
+
+    document.getElementById('backupJsonBtn')?.addEventListener('click', saveBackupToDevice);
+    document.getElementById('saveDeviceBackupBtn')?.addEventListener('click', saveBackupToDevice);
+
+    // Populate Offline Storage Diagnostics & Saved Scan Queue asynchronously
+    (async () => {
+      const summaryEl = document.getElementById('offlineVaultSummary');
+      const queueBody = document.getElementById('offlineScanQueueBody');
+      if (!summaryEl || !queueBody) return;
+
+      const info = await Store.getOfflineStorageInfo(state);
+      const usageMB = info.usageBytes !== null ? (info.usageBytes / (1024 * 1024)).toFixed(2) + ' MB used' : 'Local storage';
+      summaryEl.innerHTML = `
+        IndexedDB: <strong>${info.indexedDbActive ? 'Active' : 'Unavailable'}</strong> ·
+        Protection: <strong>${info.persisted ? 'Persistent (Protected)' : 'Standard'}</strong> ·
+        Stored: <strong>${info.classCount}</strong> classes, <strong>${info.totalStudents}</strong> students, <strong>${info.totalSessions}</strong> sessions (${usageMB})
+      `;
+
+      const scans = await Store.listOfflineScans(cls.id);
+      if (!scans.length) {
+        queueBody.innerHTML = `
+          <div style="color:var(--text-muted);font-size:12px">
+            No saved scan photos queued for this class. When network is unavailable in college, capture a photo in <strong>Camera Scan</strong> and click <strong>Save Photo Offline</strong> to store it here.
+          </div>
+        `;
+        return;
+      }
+
+      queueBody.innerHTML = `
+        <div class="offline-scan-grid">
+          ${scans.map(sc => `
+            <div class="offline-scan-card">
+              <img src="${sc.dataUrl}" alt="Saved scan" />
+              <div class="offline-scan-meta">
+                <div><strong>${sc.mode === 'marks' ? 'Marks Sheet' : 'Student List'}</strong> · ${new Date(sc.createdAt).toLocaleString()}</div>
+                <div class="toolbar-group" style="gap:6px">
+                  <button class="btn btn-primary btn-sm" data-open-offline-scan="${escapeHTML(sc.id)}">Open in Scanner</button>
+                  <button class="btn btn-sm" style="color:var(--danger)" data-del-offline-scan="${escapeHTML(sc.id)}">Delete</button>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+
+      queueBody.querySelectorAll('[data-open-offline-scan]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = scans.find(x => x.id === btn.dataset.openOfflineScan);
+          if (item) openScannerModal(item.mode || 'students', item);
+        });
+      });
+
+      queueBody.querySelectorAll('[data-del-offline-scan]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          await Store.deleteOfflineScan(btn.dataset.delOfflineScan);
+          toast('Deleted saved scan from offline queue.', 'info');
+          renderReportsView(cls);
+        });
+      });
+    })();
+
+    document.getElementById('restoreJsonInput')?.addEventListener('change', e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          if (!parsed || !Array.isArray(parsed.classes)) throw new Error('Invalid backup format.');
+          state = parsed;
+          if (!state.activeClassId && state.classes.length) state.activeClassId = state.classes[0].id;
+          persist();
+          renderAll();
+          toast('Backup restored successfully!', 'success');
+        } catch (err) {
+          toast(`Restore failed: ${err.message}`, 'error');
+        }
+      };
+      reader.readAsText(file);
+    });
+
+    document.getElementById('resetAppBtn')?.addEventListener('click', () => {
+      openModal('Reset or Clear Data', `
+        <p>Choose how you want to reset your workspace:</p>
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <button class="btn" id="resetStartEmptyBtn">Clear Everything &amp; Start Blank (0 classes)</button>
+          <button class="btn" id="resetLoadDemoBtn">Reload Sample Demo Classes</button>
+        </div>
+      `, () => {
+        document.getElementById('resetStartEmptyBtn')?.addEventListener('click', () => {
+          state = {
+            version: 1,
+            activeClassId: null,
+            activeView: 'overview',
+            selectedDate: Store.todayISO(),
+            selectedSession: 'Morning',
+            classes: []
+          };
+          persist();
+          closeModal();
+          renderAll();
+          toast('Workspace cleared. Ready to add your first class!', 'info');
+        });
+        document.getElementById('resetLoadDemoBtn')?.addEventListener('click', () => {
+          state = Store.createSeedState();
+          persist();
+          closeModal();
+          renderAll();
+          toast('Sample classes reloaded.', 'success');
+        });
+      });
+    });
+  }
+
+  /* ==================== MODALS: CLASS, MANAGE CLASSES, STUDENT, CRITERION ==================== */
+  function openClassModal(existingCls = null) {
+    const isEdit = Boolean(existingCls);
+    const chosenColor = existingCls?.color || Store.CLASS_COLORS[state.classes.length % Store.CLASS_COLORS.length];
+
+    openModal(isEdit ? `Edit Class — ${existingCls.name}` : 'Add New Class', `
+      <form id="classForm" class="form-grid">
+        <div class="field">
+          <label for="cfName">Class / Batch Name *</label>
+          <input type="text" id="cfName" class="input" required placeholder="e.g. Grade 9 - B, CS-201, Yoga Batch" value="${escapeHTML(existingCls?.name || '')}" />
+        </div>
+        <div class="field">
+          <label for="cfType">Institution / Profession</label>
+          <select id="cfType" class="select">
+            ${Store.INSTITUTION_TYPES.map(t => `<option value="${escapeHTML(t)}" ${(existingCls?.institutionType || 'School') === t ? 'selected' : ''}>${escapeHTML(t)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="field">
+          <label for="cfSubject">Subject / Course / Skill</label>
+          <input type="text" id="cfSubject" class="input" placeholder="e.g. Physics, Python, Guitar" value="${escapeHTML(existingCls?.subject || '')}" />
+        </div>
+        <div class="field">
+          <label for="cfSection">Section / Room / Batch</label>
+          <input type="text" id="cfSection" class="input" placeholder="e.g. Section A, Room 12" value="${escapeHTML(existingCls?.section || '')}" />
+        </div>
+        <div class="field">
+          <label for="cfStrength">Target Class Strength</label>
+          <input type="number" id="cfStrength" class="input" min="1" max="1000" value="${escapeHTML(existingCls?.strength || 30)}" />
+        </div>
+        <div class="field">
+          <label for="cfMinAtt">Minimum Attendance % Alert</label>
+          <input type="number" id="cfMinAtt" class="input" min="0" max="100" value="${escapeHTML(existingCls?.minAttendancePct ?? 75)}" />
+        </div>
+        <div class="field">
+          <label for="cfAttWeight">Attendance Weight in Final Score (%)</label>
+          <input type="number" id="cfAttWeight" class="input" min="0" max="100" value="${escapeHTML(existingCls?.attendanceWeightPct ?? 0)}" />
+        </div>
+        <div class="field">
+          <label for="cfSchedule">Schedule / Timing</label>
+          <input type="text" id="cfSchedule" class="input" placeholder="e.g. Mon, Wed, Fri · 10:00 AM" value="${escapeHTML(existingCls?.schedule || '')}" />
+        </div>
+        <div class="field field-full">
+          <label>Class Color Tag</label>
+          <div class="swatch-row" id="classColorSwatches">
+            ${Store.CLASS_COLORS.map(c => `
+              <button type="button" class="swatch ${c === chosenColor ? 'active' : ''}" data-color="${c}" style="background:${c}"></button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="field field-full">
+          <label for="cfNotes">Notes</label>
+          <input type="text" id="cfNotes" class="input" placeholder="Optional class notes..." value="${escapeHTML(existingCls?.notes || '')}" />
+        </div>
+        <div class="modal-footer field-full">
+          ${isEdit ? `<button type="button" class="btn" style="margin-right:auto;color:var(--danger)" id="deleteClassBtn">Delete Class</button>` : ''}
+          <button type="button" class="btn" id="cancelClassBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? 'Save Changes' : 'Create Class'}</button>
+        </div>
+      </form>
+    `, () => {
+      let selectedColor = chosenColor;
+      document.querySelectorAll('#classColorSwatches .swatch').forEach(sw => {
+        sw.addEventListener('click', () => {
+          selectedColor = sw.dataset.color;
+          document.querySelectorAll('#classColorSwatches .swatch').forEach(x => x.classList.remove('active'));
+          sw.classList.add('active');
+        });
+      });
+
+      document.getElementById('cancelClassBtn')?.addEventListener('click', closeModal);
+
+      document.getElementById('deleteClassBtn')?.addEventListener('click', () => {
+        state.classes = state.classes.filter(c => c.id !== existingCls.id);
+        state.activeClassId = state.classes[0]?.id || null;
+        persist();
+        closeModal();
+        renderAll();
+        toast(`Deleted class "${existingCls.name}".`, 'info');
+      });
+
+      document.getElementById('classForm')?.addEventListener('submit', e => {
+        e.preventDefault();
+        const data = {
+          name: document.getElementById('cfName').value.trim(),
+          institutionType: document.getElementById('cfType').value,
+          subject: document.getElementById('cfSubject').value.trim(),
+          section: document.getElementById('cfSection').value.trim(),
+          strength: Math.max(1, parseInt(document.getElementById('cfStrength').value, 10) || 30),
+          minAttendancePct: Math.min(100, Math.max(0, parseInt(document.getElementById('cfMinAtt').value, 10) || 75)),
+          attendanceWeightPct: Math.min(100, Math.max(0, parseInt(document.getElementById('cfAttWeight').value, 10) || 0)),
+          schedule: document.getElementById('cfSchedule').value.trim(),
+          notes: document.getElementById('cfNotes').value.trim(),
+          color: selectedColor
+        };
+        if (!data.name) return;
+
+        if (isEdit) {
+          Object.assign(existingCls, data);
+          toast(`Updated "${data.name}".`, 'success');
+        } else {
+          const newCls = {
+            id: Store.uid('cls'),
+            ...data,
+            students: [],
+            criteria: [
+              { id: Store.uid('cr'), name: 'Quiz / Test', type: 'numeric', maxScore: 20, weightPct: 30, category: 'Exam' },
+              { id: Store.uid('cr'), name: 'Assignment', type: 'numeric', maxScore: 20, weightPct: 20, category: 'Coursework' },
+              { id: Store.uid('cr'), name: 'Final Exam', type: 'numeric', maxScore: 100, weightPct: 50, category: 'Exam' }
+            ],
+            attendance: {},
+            marks: {}
+          };
+          state.classes.push(newCls);
+          state.activeClassId = newCls.id;
+          toast(`Created class "${data.name}"!`, 'success');
+        }
+        persist();
+        closeModal();
+        renderAll();
+      });
+    });
+  }
+
+  function openManageClassesModal() {
+    openModal(`All Classes (${state.classes.length})`, `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
+        <span style="color:var(--text-muted);font-size:13px">Switch, duplicate, edit, or add as many classes as you teach.</span>
+        <button class="btn btn-primary btn-sm" id="mcAddClassBtn">+ Add New Class</button>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Class</th>
+              <th>Type</th>
+              <th>Students / Strength</th>
+              <th>Sessions</th>
+              <th>Criteria</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.classes.map(c => `
+              <tr>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="class-dot" style="background:${escapeHTML(c.color || '#4f46e5')}"></span>
+                    <div>
+                      <strong>${escapeHTML(c.name)}</strong>
+                      <div style="font-size:11px;color:var(--text-muted)">${escapeHTML(c.subject || '')} ${c.section ? '· ' + escapeHTML(c.section) : ''}</div>
+                    </div>
+                  </div>
+                </td>
+                <td><span class="badge badge-neutral">${escapeHTML(c.institutionType)}</span></td>
+                <td>${(c.students || []).length} / ${c.strength || (c.students || []).length}</td>
+                <td>${Object.keys(c.attendance || {}).length}</td>
+                <td>${(c.criteria || []).length}</td>
+                <td>
+                  <div class="toolbar-group" style="gap:4px">
+                    <button class="btn btn-primary btn-sm" data-mc-open="${escapeHTML(c.id)}">Open</button>
+                    <button class="btn btn-sm" data-mc-dup="${escapeHTML(c.id)}" title="Clone class setup">Clone</button>
+                    <button class="btn btn-sm" data-mc-edit="${escapeHTML(c.id)}">Edit</button>
+                  </div>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    `, () => {
+      document.getElementById('mcAddClassBtn')?.addEventListener('click', () => openClassModal());
+      document.querySelectorAll('[data-mc-open]').forEach(b => {
+        b.addEventListener('click', () => {
+          closeModal();
+          switchClass(b.dataset.mcOpen);
+        });
+      });
+      document.querySelectorAll('[data-mc-edit]').forEach(b => {
+        b.addEventListener('click', () => {
+          const cls = state.classes.find(c => c.id === b.dataset.mcEdit);
+          if (cls) openClassModal(cls);
+        });
+      });
+      document.querySelectorAll('[data-mc-dup]').forEach(b => {
+        b.addEventListener('click', () => {
+          const src = state.classes.find(c => c.id === b.dataset.mcDup);
+          if (!src) return;
+          const clone = {
+            ...JSON.parse(JSON.stringify(src)),
+            id: Store.uid('cls'),
+            name: `${src.name} (Copy)`,
+            attendance: {},
+            marks: {}
+          };
+          clone.students = clone.students.map(s => ({ ...s, id: Store.uid('st') }));
+          clone.criteria = clone.criteria.map(cr => ({ ...cr, id: Store.uid('cr') }));
+          state.classes.push(clone);
+          state.activeClassId = clone.id;
+          persist();
+          closeModal();
+          renderAll();
+          toast(`Cloned "${src.name}".`, 'success');
+        });
+      });
+    });
+  }
+
+  function openGenerateByStrengthModal(cls) {
+    openModal('Generate Students by Strength', `
+      <p style="margin:0;color:var(--text-muted)">Quickly create roll numbers based on your class strength. You can rename students anytime or scan names later.</p>
+      <form id="genStrengthForm" class="form-grid">
+        <div class="field">
+          <label for="gsCount">Total Roll Numbers to Generate</label>
+          <input type="number" id="gsCount" class="input" min="1" max="500" value="${escapeHTML(cls.strength || 30)}" />
+        </div>
+        <div class="field">
+          <label for="gsStart">Starting Roll Number</label>
+          <input type="number" id="gsStart" class="input" min="1" value="1" />
+        </div>
+        <div class="field">
+          <label for="gsPrefix">Roll Prefix (optional)</label>
+          <input type="text" id="gsPrefix" class="input" placeholder="e.g. CS or 10" />
+        </div>
+        <div class="field">
+          <label for="gsLabel">Default Name Prefix</label>
+          <input type="text" id="gsLabel" class="input" value="Student" />
+        </div>
+        <div class="modal-footer field-full">
+          <button type="button" class="btn" id="gsCancelBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Generate Students</button>
+        </div>
+      </form>
+    `, () => {
+      document.getElementById('gsCancelBtn')?.addEventListener('click', closeModal);
+      document.getElementById('genStrengthForm')?.addEventListener('submit', e => {
+        e.preventDefault();
+        const count = Math.max(1, parseInt(document.getElementById('gsCount').value, 10) || 1);
+        const start = Math.max(1, parseInt(document.getElementById('gsStart').value, 10) || 1);
+        const prefix = document.getElementById('gsPrefix').value.trim();
+        const label = document.getElementById('gsLabel').value.trim() || 'Student';
+        const existingRolls = new Set((cls.students || []).map(s => String(s.rollNo).trim()));
+
+        let added = 0;
+        for (let i = 0; i < count; i++) {
+          const num = start + i;
+          const rollNo = prefix ? `${prefix}${String(num).padStart(2, '0')}` : String(num);
+          if (existingRolls.has(rollNo)) continue;
+          cls.students.push({
+            id: Store.uid('st'),
+            rollNo,
+            name: `${label} ${rollNo}`,
+            contact: '',
+            tag: '',
+            notes: ''
+          });
+          added++;
+        }
+        cls.strength = Math.max(cls.strength || 0, cls.students.length);
+        persist();
+        closeModal();
+        renderAll();
+        toast(`Generated ${added} student roll entries.`, 'success');
+      });
+    });
+  }
+
+  function openBulkPasteModal(cls) {
+    openModal('Bulk Paste / CSV Import Students', `
+      <p style="margin:0;color:var(--text-muted)">Paste student names (one per line), or <code>RollNo, Name</code>, or <code>101 Aarav Sharma</code>.</p>
+      <textarea id="bulkPasteArea" class="textarea" placeholder="101, Aarav Sharma, 9876543210&#10;102, Diya Patel&#10;Rohan Verma"></textarea>
+      <div class="toolbar-group">
+        <label class="btn btn-sm" style="cursor:pointer">
+          Load from Any Text / Doc File
+          <input type="file" id="bulkFileInput" name="bulkFileInput" class="hidden" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn" id="bulkCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-primary" id="bulkImportBtn">Import Students</button>
+      </div>
+    `, () => {
+      document.getElementById('bulkCancelBtn')?.addEventListener('click', closeModal);
+      document.getElementById('bulkFileInput')?.addEventListener('change', async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const res = await global.ClassImporter.parseFilesForStudents([file]);
+        if (res.students.length) {
+          document.getElementById('bulkPasteArea').value = res.students
+            .map(s => [s.rollNo, s.name, s.contact].filter(Boolean).join(', '))
+            .join('\n');
+        } else {
+          const r = new FileReader();
+          r.onload = () => {
+            document.getElementById('bulkPasteArea').value = String(r.result || '');
+          };
+          r.readAsText(file);
+        }
+      });
+      document.getElementById('bulkImportBtn')?.addEventListener('click', () => {
+        const raw = document.getElementById('bulkPasteArea').value;
+        const parsed = Scanner.parseStudentLines(raw, (cls.students?.length || 0) + 1);
+        if (!parsed.length) {
+          toast('No valid student lines detected.', 'error');
+          return;
+        }
+        const existingRolls = new Set((cls.students || []).map(s => String(s.rollNo).trim().toLowerCase()));
+        let added = 0;
+        for (const item of parsed) {
+          let roll = item.rollNo;
+          if (existingRolls.has(roll.toLowerCase())) {
+            roll = String((cls.students?.length || 0) + 1);
+          }
+          existingRolls.add(roll.toLowerCase());
+          cls.students.push({
+            id: Store.uid('st'),
+            rollNo: roll,
+            name: item.name,
+            contact: item.contact || '',
+            tag: '',
+            notes: ''
+          });
+          added++;
+        }
+        cls.strength = Math.max(cls.strength || 0, cls.students.length);
+        persist();
+        closeModal();
+        renderAll();
+        toast(`Imported ${added} students into ${cls.name}.`, 'success');
+      });
+    });
+  }
+
+  function openFileFolderImportModal(cls) {
+    let stagedStudents = [];
+    let stagedImages = [];
+    let importMode = 'roster'; // 'roster' | 'marks'
+
+    openModal(`Import Students from Any File or Folder — ${cls.name}`, `
+      <p style="margin:0;color:var(--text-muted)">
+        Supports <strong>all file types</strong> offline: <strong>PDF</strong>, <strong>Word</strong> (<code>.docx</code>, <code>.odt</code>, <code>.rtf</code>), <strong>Excel</strong> (<code>.xlsx</code>, <code>.xls</code>, <code>.ods</code>), <strong>Images</strong>, <strong>CSV / TXT / JSON / HTML / XML</strong>, or an entire <strong>Folder</strong>!
+      </p>
+      <div class="toolbar" style="box-shadow:none">
+        <div class="toolbar-group">
+          <label class="btn btn-primary btn-sm" style="cursor:pointer">
+            &#128206; Choose File(s) (All Types)
+            <input type="file" id="ffFileInput" name="ffFileInput" multiple class="hidden" />
+          </label>
+          <label class="btn btn-accent btn-sm" style="cursor:pointer">
+            &#128193; Upload Folder
+            <input type="file" id="ffFolderInput" name="ffFolderInput" webkitdirectory directory multiple class="hidden" />
+          </label>
+        </div>
+        <div class="toolbar-group">
+          <span style="font-size:12px;font-weight:700;color:var(--text-muted)">Extract:</span>
+          <button type="button" class="btn btn-primary btn-sm" id="ffModeRosterBtn">Attendance Roster (Roll &amp; Name)</button>
+          <button type="button" class="btn btn-sm" id="ffModeMarksBtn">Roster + Marks</button>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <div id="ffSummary" class="ocr-status" style="flex:1">No files selected yet.</div>
+        <label for="ffUpdateExisting" style="font-size:12px;display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="ffUpdateExisting" name="ffUpdateExisting" checked /> Update existing if matched
+        </label>
+      </div>
+      <div id="ffMarksBar" class="hidden" style="background:var(--surface-alt);border:1px solid var(--border);padding:8px 12px;border-radius:8px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+        <label for="ffImportMarksChk" style="font-size:12px;font-weight:700;display:flex;align-items:center;gap:6px;cursor:pointer">
+          <input type="checkbox" id="ffImportMarksChk" name="ffImportMarksChk" checked /> Import detected Marks into Criterion:
+        </label>
+        <input type="text" id="ffMarksCrName" name="ffMarksCrName" aria-label="Criterion name for imported marks" class="input" style="padding:5px 9px;width:180px" value="Imported Marks" />
+      </div>
+      <div id="ffPreview" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px">
+        <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:18px">Student data read from your file or folder will appear here.</div>
+      </div>
+      <details id="ffRawDetails">
+        <summary style="cursor:pointer;font-size:12px;font-weight:600;color:var(--text-muted)">View / Paste / Edit Extracted Text</summary>
+        <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px">
+          <textarea id="ffRawArea" name="ffRawArea" aria-label="Extracted raw text" class="textarea" style="min-height:110px" placeholder="Extracted PDF/file text appears here, or paste lines directly..."></textarea>
+          <div><button type="button" class="btn btn-sm" id="ffReparseBtn">Parse / Re-Parse Text</button></div>
+        </div>
+      </details>
+      <div class="modal-footer">
+        <button type="button" class="btn hidden" id="ffScanImgBtn" style="margin-right:auto">&#128247; Scan Image with Camera/OCR</button>
+        <button type="button" class="btn" id="ffCancelBtn">Cancel</button>
+        <button type="button" class="btn btn-primary" id="ffImportBtn" disabled>Add Students to Class</button>
+      </div>
+    `, () => {
+      const summaryEl = document.getElementById('ffSummary');
+      const previewEl = document.getElementById('ffPreview');
+      const importBtn = document.getElementById('ffImportBtn');
+      const scanImgBtn = document.getElementById('ffScanImgBtn');
+      const updateChk = document.getElementById('ffUpdateExisting');
+      const marksBar = document.getElementById('ffMarksBar');
+      const importMarksChk = document.getElementById('ffImportMarksChk');
+      const marksCrName = document.getElementById('ffMarksCrName');
+      const rawDetails = document.getElementById('ffRawDetails');
+      const rawArea = document.getElementById('ffRawArea');
+      const modeRosterBtn = document.getElementById('ffModeRosterBtn');
+      const modeMarksBtn = document.getElementById('ffModeMarksBtn');
+
+      function setImportMode(mode) {
+        importMode = mode;
+        modeRosterBtn.classList.toggle('btn-primary', mode === 'roster');
+        modeMarksBtn.classList.toggle('btn-primary', mode === 'marks');
+        renderStagedPreview();
+      }
+
+      modeRosterBtn?.addEventListener('click', () => setImportMode('roster'));
+      modeMarksBtn?.addEventListener('click', () => setImportMode('marks'));
+
+      function renderStagedPreview() {
+        const hasMarks = importMode === 'marks' && stagedStudents.some(s => s.marks !== null && s.marks !== undefined);
+        const hasAtt = importMode === 'marks' && stagedStudents.some(s => s.attended !== null && s.attended !== undefined);
+        const hasContact = stagedStudents.some(s => s.contact);
+        marksBar.classList.toggle('hidden', !hasMarks);
+
+        if (!stagedStudents.length && stagedImages.length) {
+          previewEl.innerHTML = `
+            <div style="font-size:12px;color:var(--text-muted);padding:8px">
+              Selected <strong>${stagedImages.length}</strong> image(s). Click <strong>Scan Image with Camera/OCR</strong> to extract names/marks right now, or click <strong>Add Students to Class</strong> to store them in the Offline Scan Queue.
+            </div>
+          `;
+        } else if (!stagedStudents.length) {
+          previewEl.innerHTML = `<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:18px">No student rows found in selected files. Open "View / Paste / Edit Extracted Text" below to inspect or paste text.</div>`;
+        } else {
+          previewEl.innerHTML = `
+            <table>
+              <thead><tr><th>Roll No</th><th>Student Name</th>${hasAtt ? '<th>Attended</th>' : ''}${hasMarks ? '<th>Marks</th>' : ''}${hasContact ? '<th>Contact</th>' : ''}</tr></thead>
+              <tbody>
+                ${stagedStudents.slice(0, 120).map(s => `
+                  <tr>
+                    <td><strong>${escapeHTML(s.rollNo || 'Auto')}</strong></td>
+                    <td>${escapeHTML(s.name)}</td>
+                    ${hasAtt ? `<td>${s.attended !== null && s.attended !== undefined ? escapeHTML(s.attended) + (s.attPct !== null && s.attPct !== undefined ? ` (${s.attPct}%)` : '') : '—'}</td>` : ''}
+                    ${hasMarks ? `<td>${s.marks !== null && s.marks !== undefined ? `<span class="badge badge-info">${escapeHTML(s.marks)}</span>` : '—'}</td>` : ''}
+                    ${hasContact ? `<td>${escapeHTML(s.contact || '—')}</td>` : ''}
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+            ${stagedStudents.length > 120 ? `<div style="font-size:11px;color:var(--text-muted);padding:6px">Showing first 120 of ${stagedStudents.length} students...</div>` : ''}
+          `;
+        }
+        importBtn.disabled = stagedStudents.length === 0 && stagedImages.length === 0;
+      }
+
+      async function handleSelection(fileList) {
+        if (!fileList || !fileList.length) return;
+        summaryEl.textContent = `Reading ${fileList.length} file(s)...`;
+        const res = await global.ClassImporter.parseFilesForStudents(fileList);
+        stagedStudents = res.students;
+        stagedImages = res.imageFiles;
+
+        const firstFileName = fileList[0]?.name ? fileList[0].name.replace(/\.[^.]+$/, '') : 'Imported Marks';
+        marksCrName.value = firstFileName;
+
+        const marksCount = stagedStudents.filter(s => s.marks !== null && s.marks !== undefined).length;
+        const notes = res.processedFiles.map(f => f.note).filter(Boolean);
+        summaryEl.innerHTML = `
+          Read <strong>${res.processedFiles.length}</strong> file(s) ·
+          Found <strong>${stagedStudents.length}</strong> student(s) (Roll &amp; Name)
+          ${marksCount ? ` · ${marksCount} mark(s) available in <em>Roster + Marks</em> mode` : ''}
+          ${stagedImages.length ? ` · <strong>${stagedImages.length}</strong> image(s) (ready for OCR Scanner or Offline Queue)` : ''}
+          ${notes.length ? `<div style="margin-top:4px">${escapeHTML(notes[0])}</div>` : ''}
+          ${res.unsupportedFiles.length ? `<div style="margin-top:4px;color:var(--warning)">Skipped: ${escapeHTML(res.unsupportedFiles.slice(0, 3).join(', '))}</div>` : ''}
+        `;
+
+        scanImgBtn.classList.toggle('hidden', stagedImages.length === 0);
+        if (res.rawText && res.rawText.trim()) {
+          rawArea.value = res.rawText.trim();
+          rawDetails.open = stagedStudents.length === 0;
+        }
+        renderStagedPreview();
+      }
+
+      document.getElementById('ffReparseBtn')?.addEventListener('click', () => {
+        stagedStudents = global.ClassImporter.parseDelimitedText(rawArea.value);
+        const marksCount = stagedStudents.filter(s => s.marks !== null && s.marks !== undefined).length;
+        summaryEl.innerHTML = `Parsed <strong>${stagedStudents.length}</strong> student(s) (Roll &amp; Name)${marksCount ? ` · ${marksCount} mark(s) available in <em>Roster + Marks</em> mode` : ''}.`;
+        renderStagedPreview();
+      });
+
+      document.getElementById('ffFileInput')?.addEventListener('change', e => handleSelection(e.target.files));
+      document.getElementById('ffFolderInput')?.addEventListener('change', e => handleSelection(e.target.files));
+      document.getElementById('ffCancelBtn')?.addEventListener('click', closeModal);
+      scanImgBtn?.addEventListener('click', async () => {
+        if (!stagedImages.length) return;
+        const dataUrl = await global.ClassImporter.blobToDataUrl(stagedImages[0]);
+        openScannerModal('students', { mode: 'students', dataUrl, rawText: '' });
+      });
+
+      importBtn?.addEventListener('click', async () => {
+        const shouldImportMarks = importMode === 'marks' && importMarksChk.checked;
+        const rosterToSave = shouldImportMarks
+          ? stagedStudents
+          : stagedStudents.map(s => ({ rollNo: s.rollNo, name: s.name, contact: s.contact, tag: s.tag, notes: s.notes }));
+
+        const stats = global.ClassImporter.mergeStudentsAndMarksIntoClass(cls, rosterToSave, {
+          updateExisting: updateChk.checked,
+          importMarks: shouldImportMarks,
+          criterionName: marksCrName.value.trim() || 'Imported Marks'
+        });
+        let queuedImg = 0;
+        for (const imgFile of stagedImages) {
+          try {
+            const dataUrl = await global.ClassImporter.blobToDataUrl(imgFile);
+            await Store.saveOfflineScan({
+              id: Store.uid('scan'),
+              classId: cls.id,
+              mode: 'students',
+              dataUrl,
+              rawText: '',
+              createdAt: new Date().toISOString()
+            });
+            queuedImg++;
+          } catch (e) {}
+        }
+        persist();
+        closeModal();
+        renderAll();
+        toast(`Imported ${stats.added} new, updated ${stats.updated} student(s)${stats.marksSaved ? `, saved ${stats.marksSaved} mark(s)` : ''}${queuedImg ? `, queued ${queuedImg} image(s)` : ''}!`, 'success');
+      });
+    });
+  }
+
+  function openStudentProfileModal(cls, studentId) {
+    const st = (cls.students || []).find(s => s.id === studentId);
+    if (!st) return;
+    const att = Store.getStudentAttendanceStats(cls, st.id);
+    const mk = Store.getStudentMarksSummary(cls, st.id);
+    const criteria = cls.criteria || [];
+    const sessions = Object.values(cls.attendance || {})
+      .sort((a, b) => (b.date + b.session).localeCompare(a.date + a.session));
+
+    openModal(`Student Profile — ${st.name}`, `
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Attendance</div>
+          <div class="stat-value">${att.percentage !== null ? att.percentage + '%' : '—'}</div>
+          <div class="stat-sub">P:${att.present} · A:${att.absent} · L:${att.late} · E:${att.excused}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Overall Score</div>
+          <div class="stat-value">${mk.finalPct !== null ? mk.finalPct + '%' : '—'}</div>
+          <div class="stat-sub">Grade: ${escapeHTML(mk.grade)}</div>
+        </div>
+      </div>
+
+      <form id="studentEditForm" class="form-grid">
+        <div class="field">
+          <label for="seRoll">Roll No</label>
+          <input type="text" id="seRoll" name="seRoll" class="input" value="${escapeHTML(st.rollNo || '')}" />
+        </div>
+        <div class="field">
+          <label for="seName">Full Name *</label>
+          <input type="text" id="seName" name="seName" class="input" required value="${escapeHTML(st.name)}" />
+        </div>
+        <div class="field">
+          <label for="seTag">Tag / Group</label>
+          <input type="text" id="seTag" name="seTag" class="input" value="${escapeHTML(st.tag || '')}" />
+        </div>
+        <div class="field">
+          <label for="seContact">Phone / Email</label>
+          <input type="text" id="seContact" name="seContact" class="input" value="${escapeHTML(st.contact || '')}" />
+        </div>
+        <div class="field field-full">
+          <label for="seNotes">Teacher Notes</label>
+          <input type="text" id="seNotes" name="seNotes" class="input" value="${escapeHTML(st.notes || '')}" />
+        </div>
+        <div class="field field-full" style="flex-direction:row;justify-content:flex-end;gap:8px">
+          <button type="submit" class="btn btn-primary btn-sm">Update Student Info</button>
+        </div>
+      </form>
+
+      <div class="grid-2">
+        <div>
+          <h4 style="margin:0 0 8px">Marks &amp; Criteria</h4>
+          ${criteria.length === 0 ? '<p style="color:var(--text-muted)">No criteria set.</p>' : `
+            <table>
+              <thead><tr><th>Criterion</th><th>Score</th></tr></thead>
+              <tbody>
+                ${criteria.map(c => {
+                  const val = cls.marks?.[`${st.id}::${c.id}`]?.value;
+                  return `<tr><td>${escapeHTML(c.name)}</td><td><strong>${val !== undefined && val !== '' ? escapeHTML(val) : '—'}</strong> ${c.type === 'numeric' ? '/ ' + c.maxScore : ''}</td></tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          `}
+        </div>
+        <div>
+          <h4 style="margin:0 0 8px">Attendance History</h4>
+          ${sessions.length === 0 ? '<p style="color:var(--text-muted)">No sessions yet.</p>' : `
+            <div style="max-height:200px;overflow-y:auto">
+              <table>
+                <thead><tr><th>Date</th><th>Session</th><th>Status</th></tr></thead>
+                <tbody>
+                  ${sessions.map(s => {
+                    const rec = s.records?.[st.id];
+                    const code = rec?.status || '—';
+                    const clsBadge = code === 'P' ? 'badge-success' : code === 'A' ? 'badge-danger' : code === 'L' ? 'badge-warning' : code === 'E' ? 'badge-info' : 'badge-neutral';
+                    return `<tr><td>${escapeHTML(s.date)}</td><td>${escapeHTML(s.session)}</td><td><span class="badge ${clsBadge}">${escapeHTML(code)}</span></td></tr>`;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          `}
+        </div>
+      </div>
+    `, () => {
+      document.getElementById('studentEditForm')?.addEventListener('submit', e => {
+        e.preventDefault();
+        st.rollNo = document.getElementById('seRoll').value.trim();
+        st.name = document.getElementById('seName').value.trim() || st.name;
+        st.tag = document.getElementById('seTag').value.trim();
+        st.contact = document.getElementById('seContact').value.trim();
+        st.notes = document.getElementById('seNotes').value.trim();
+        persist();
+        closeModal();
+        renderAll();
+        toast(`Updated ${st.name}.`, 'success');
+      });
+    });
+  }
+
+  function openCriterionModal(cls, existingCr = null) {
+    const isEdit = Boolean(existingCr);
+    openModal(isEdit ? `Edit Criterion — ${existingCr.name}` : 'Add Grading Criterion / Assessment', `
+      <form id="criterionForm" class="form-grid">
+        <div class="field">
+          <label for="crName">Criterion / Exam Name *</label>
+          <input type="text" id="crName" class="input" required placeholder="e.g. Midterm, Lab Viva, Discipline" value="${escapeHTML(existingCr?.name || '')}" />
+        </div>
+        <div class="field">
+          <label for="crCategory">Category</label>
+          <input type="text" id="crCategory" class="input" list="crCategoryList" value="${escapeHTML(existingCr?.category || 'Exam')}" />
+          <datalist id="crCategoryList">
+            <option value="Exam"></option>
+            <option value="Quiz"></option>
+            <option value="Coursework"></option>
+            <option value="Lab / Practical"></option>
+            <option value="Participation"></option>
+            <option value="Behavior / Criteria"></option>
+          </datalist>
+        </div>
+        <div class="field">
+          <label for="crType">Evaluation Type</label>
+          <select id="crType" class="select">
+            <option value="numeric" ${(existingCr?.type || 'numeric') === 'numeric' ? 'selected' : ''}>Numeric Marks (0 to Max)</option>
+            <option value="grade" ${existingCr?.type === 'grade' ? 'selected' : ''}>Letter Grade / Label</option>
+            <option value="passfail" ${existingCr?.type === 'passfail' ? 'selected' : ''}>Pass / Fail / Exempt</option>
+          </select>
+        </div>
+        <div class="field" id="crMaxField">
+          <label for="crMax">Maximum Marks</label>
+          <input type="number" id="crMax" class="input" min="1" max="10000" value="${escapeHTML(existingCr?.maxScore ?? 20)}" />
+        </div>
+        <div class="field">
+          <label for="crWeight">Weightage in Final % (0 = unweighted)</label>
+          <input type="number" id="crWeight" class="input" min="0" max="100" value="${escapeHTML(existingCr?.weightPct ?? 20)}" />
+        </div>
+        <div class="modal-footer field-full">
+          ${isEdit ? `<button type="button" class="btn" style="margin-right:auto;color:var(--danger)" id="deleteCrBtn">Delete Criterion</button>` : ''}
+          <button type="button" class="btn" id="cancelCrBtn">Cancel</button>
+          <button type="submit" class="btn btn-primary">${isEdit ? 'Save Criterion' : 'Add Criterion'}</button>
+        </div>
+      </form>
+    `, () => {
+      const typeSel = document.getElementById('crType');
+      const maxField = document.getElementById('crMaxField');
+      function syncTypeVis() {
+        maxField.classList.toggle('hidden', typeSel.value !== 'numeric');
+      }
+      typeSel.addEventListener('change', syncTypeVis);
+      syncTypeVis();
+
+      document.getElementById('cancelCrBtn')?.addEventListener('click', closeModal);
+      document.getElementById('deleteCrBtn')?.addEventListener('click', () => {
+        cls.criteria = cls.criteria.filter(c => c.id !== existingCr.id);
+        persist();
+        closeModal();
+        renderAll();
+        toast(`Deleted criterion "${existingCr.name}".`, 'info');
+      });
+
+      document.getElementById('criterionForm')?.addEventListener('submit', e => {
+        e.preventDefault();
+        const payload = {
+          name: document.getElementById('crName').value.trim(),
+          category: document.getElementById('crCategory').value.trim() || 'General',
+          type: typeSel.value,
+          maxScore: Math.max(1, Number(document.getElementById('crMax').value) || 100),
+          weightPct: Math.max(0, Math.min(100, Number(document.getElementById('crWeight').value) || 0))
+        };
+        if (!payload.name) return;
+
+        if (isEdit) {
+          Object.assign(existingCr, payload);
+          toast(`Updated "${payload.name}".`, 'success');
+        } else {
+          if (!cls.criteria) cls.criteria = [];
+          cls.criteria.push({ id: Store.uid('cr'), ...payload });
+          toast(`Added criterion "${payload.name}".`, 'success');
+        }
+        persist();
+        closeModal();
+        renderAll();
+      });
+    });
+  }
+
+  /* ==================== CAMERA & IMAGE OCR SCANNER MODAL ==================== */
+  function openScannerModal(initialMode = 'students', preloadedScan = null) {
+    const cls = Store.getActiveClass(state);
+    if (!cls) {
+      toast('Create a class first before scanning.', 'error');
+      openClassModal();
+      return;
+    }
+
+    scannerState = {
+      mode: preloadedScan?.mode || initialMode,
+      hasImage: false,
+      rawText: preloadedScan?.rawText || '',
+      parsedStudents: [],
+      parsedMarks: [],
+      targetCriterionId: cls.criteria?.[0]?.id || '__new__',
+      newCriterionName: 'Scanned Assessment',
+      newCriterionMax: 20,
+      offlineScanId: preloadedScan?.id || null
+    };
+
+    openModal(`Camera & Image Scanner — ${cls.name}`, `
+      <div class="toolbar" style="padding:10px 12px;box-shadow:none">
+        <div class="toolbar-group">
+          <span style="font-weight:700;font-size:12px;color:var(--text-muted)">Scan Mode:</span>
+          <button type="button" class="btn btn-sm ${scannerState.mode === 'students' ? 'btn-primary' : ''}" id="scModeStudents">Student List</button>
+          <button type="button" class="btn btn-sm ${scannerState.mode === 'marks' ? 'btn-primary' : ''}" id="scModeMarks">Marks Data</button>
+        </div>
+        <div class="toolbar-group">
+          <label style="font-size:12px;display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="scEnhanceChk" checked /> Enhance contrast
+          </label>
+        </div>
+      </div>
+
+      <div class="scanner-grid">
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="camera-stage" id="scStage">
+            <video id="scVideo" class="hidden" playsinline muted></video>
+            <canvas id="scCanvas" class="hidden"></canvas>
+            <div id="scPlaceholder" style="padding:20px;text-align:center">
+              <div style="font-size:28px;margin-bottom:6px">&#128247;</div>
+              <div>Start camera, snap/upload a photo of a register or marks sheet, or try a sample sheet.</div>
+            </div>
+          </div>
+
+          <div class="scanner-controls">
+            <button type="button" class="btn btn-primary btn-sm" id="scStartCamBtn">Start Camera</button>
+            <button type="button" class="btn btn-success btn-sm hidden" id="scCaptureBtn">Capture Photo</button>
+            <label class="btn btn-sm" style="cursor:pointer">
+              Upload / Snap Photo
+              <input type="file" id="scFileInput" accept="image/*" capture="environment" class="hidden" />
+            </label>
+            <button type="button" class="btn btn-sm" id="scSampleBtn">Load Sample Sheet</button>
+            <button type="button" class="btn btn-accent btn-sm" id="scRunOcrBtn">Run OCR Scan</button>
+            <button type="button" class="btn btn-sm" id="scSaveOfflineBtn" title="Store photo inside app for offline use">Save Photo Offline</button>
+          </div>
+
+          <div class="ocr-status" id="scStatus">Ready. Capture or upload an image, then click "Run OCR Scan" (or paste text directly on the right).</div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div class="field">
+            <label for="scRawText">Recognized / Editable Text (one student or score per line)</label>
+            <textarea id="scRawText" class="textarea" style="min-height:150px" placeholder="Example for Students:&#10;101 Aarav Sharma&#10;102 Diya Patel&#10;&#10;Example for Marks:&#10;101 Aarav Sharma 18&#10;102 Diya Patel 20"></textarea>
+          </div>
+          <div class="toolbar-group">
+            <button type="button" class="btn btn-sm" id="scParseTextBtn">Parse Text into Table</button>
+          </div>
+          <div id="scPreviewWrap" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:8px">
+            <div style="color:var(--text-muted);font-size:12px;text-align:center;padding:18px">Parsed rows will appear here for review before saving.</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="scTargetCriterionBar" class="${scannerState.mode === 'marks' ? '' : 'hidden'}" style="background:var(--surface-alt);border:1px solid var(--border);padding:10px 12px;border-radius:10px;display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+        <label for="scCriterionSelect" style="font-size:12px;font-weight:700">Save Marks Into:</label>
+        <select id="scCriterionSelect" name="scCriterionSelect" class="select">
+          ${(cls.criteria || []).map(c => `<option value="${escapeHTML(c.id)}">${escapeHTML(c.name)} (Max ${c.maxScore})</option>`).join('')}
+          <option value="__new__">+ Create New Criterion</option>
+        </select>
+        <input type="text" id="scNewCrName" name="scNewCrName" aria-label="New criterion name" class="input ${(cls.criteria || []).length ? 'hidden' : ''}" placeholder="New criterion name" value="Scanned Test" />
+        <input type="number" id="scNewCrMax" name="scNewCrMax" aria-label="New criterion max marks" class="input ${(cls.criteria || []).length ? 'hidden' : ''}" placeholder="Max" value="20" style="width:80px" />
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn" id="scCloseBtn">Cancel</button>
+        <button type="button" class="btn btn-primary" id="scSaveBtn">Save Scanned Data to Class</button>
+      </div>
+    `, () => {
+      const videoEl = document.getElementById('scVideo');
+      const canvasEl = document.getElementById('scCanvas');
+      const placeholderEl = document.getElementById('scPlaceholder');
+      const statusEl = document.getElementById('scStatus');
+      const rawTextEl = document.getElementById('scRawText');
+      const previewWrap = document.getElementById('scPreviewWrap');
+      const enhanceChk = document.getElementById('scEnhanceChk');
+      const captureBtn = document.getElementById('scCaptureBtn');
+      const crSelect = document.getElementById('scCriterionSelect');
+      const newCrName = document.getElementById('scNewCrName');
+      const newCrMax = document.getElementById('scNewCrMax');
+
+      function showCanvas() {
+        scannerState.hasImage = true;
+        placeholderEl.classList.add('hidden');
+        videoEl.classList.add('hidden');
+        canvasEl.classList.remove('hidden');
+      }
+
+      function renderParsedPreview() {
+        if (scannerState.mode === 'students') {
+          const rows = scannerState.parsedStudents;
+          if (!rows.length) {
+            previewWrap.innerHTML = `<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:18px">No student rows parsed yet.</div>`;
+            return;
+          }
+          previewWrap.innerHTML = `
+            <table>
+              <thead><tr><th>Roll</th><th>Name</th><th></th></tr></thead>
+              <tbody>
+                ${rows.map((r, i) => `
+                  <tr>
+                    <td><input type="text" class="input" style="padding:3px 6px;width:72px" name="ps_roll_${i}" aria-label="Roll number row ${i + 1}" value="${escapeHTML(r.rollNo)}" data-ps-roll="${i}" /></td>
+                    <td><input type="text" class="input" style="padding:3px 6px;width:100%" name="ps_name_${i}" aria-label="Student name row ${i + 1}" value="${escapeHTML(r.name)}" data-ps-name="${i}" /></td>
+                    <td><button type="button" class="btn btn-sm" style="color:var(--danger)" data-ps-del="${i}">&times;</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+          previewWrap.querySelectorAll('[data-ps-roll]').forEach(inp => {
+            inp.addEventListener('input', () => { rows[inp.dataset.psRoll].rollNo = inp.value; });
+          });
+          previewWrap.querySelectorAll('[data-ps-name]').forEach(inp => {
+            inp.addEventListener('input', () => { rows[inp.dataset.psName].name = inp.value; });
+          });
+          previewWrap.querySelectorAll('[data-ps-del]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              rows.splice(Number(btn.dataset.psDel), 1);
+              renderParsedPreview();
+            });
+          });
+        } else {
+          const rows = scannerState.parsedMarks;
+          const students = Store.sortStudents(cls.students || []);
+          if (!rows.length) {
+            previewWrap.innerHTML = `<div style="color:var(--text-muted);font-size:12px;text-align:center;padding:18px">No marks rows parsed yet.</div>`;
+            return;
+          }
+          previewWrap.innerHTML = `
+            <table>
+              <thead><tr><th>Scanned</th><th>Matched Student</th><th>Score</th><th></th></tr></thead>
+              <tbody>
+                ${rows.map((r, i) => `
+                  <tr>
+                    <td style="font-size:11px;color:var(--text-muted)">${escapeHTML(r.rollNo ? r.rollNo + ' · ' : '')}${escapeHTML(r.name)}</td>
+                    <td>
+                      <select class="select" style="padding:3px 6px;max-width:170px" name="pm_student_${i}" aria-label="Matched student row ${i + 1}" data-pm-student="${i}">
+                        <option value="">-- Unmatched (Skip) --</option>
+                        ${students.map(s => `<option value="${escapeHTML(s.id)}" ${s.id === r.matchedStudentId ? 'selected' : ''}>${escapeHTML(s.rollNo ? s.rollNo + ' · ' : '')}${escapeHTML(s.name)}</option>`).join('')}
+                      </select>
+                    </td>
+                    <td><input type="number" step="0.5" class="score-input" style="width:64px" name="pm_score_${i}" aria-label="Score row ${i + 1}" value="${escapeHTML(r.score)}" data-pm-score="${i}" /></td>
+                    <td><button type="button" class="btn btn-sm" style="color:var(--danger)" data-pm-del="${i}">&times;</button></td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `;
+          previewWrap.querySelectorAll('[data-pm-student]').forEach(sel => {
+            sel.addEventListener('change', () => { rows[sel.dataset.pmStudent].matchedStudentId = sel.value; });
+          });
+          previewWrap.querySelectorAll('[data-pm-score]').forEach(inp => {
+            inp.addEventListener('input', () => { rows[inp.dataset.pmScore].score = Number(inp.value); });
+          });
+          previewWrap.querySelectorAll('[data-pm-del]').forEach(btn => {
+            btn.addEventListener('click', () => {
+              rows.splice(Number(btn.dataset.pmDel), 1);
+              renderParsedPreview();
+            });
+          });
+        }
+      }
+
+      function parseCurrentRawText() {
+        const text = rawTextEl.value;
+        scannerState.rawText = text;
+        if (scannerState.mode === 'students') {
+          scannerState.parsedStudents = Scanner.parseStudentLines(text, (cls.students?.length || 0) + 1);
+          statusEl.textContent = `Parsed ${scannerState.parsedStudents.length} student(s). Review & edit on the right before saving.`;
+        } else {
+          scannerState.parsedMarks = Scanner.parseMarksLines(text, cls.students || []);
+          const matchedCount = scannerState.parsedMarks.filter(r => r.matchedStudentId).length;
+          statusEl.textContent = `Parsed ${scannerState.parsedMarks.length} marks row(s) (${matchedCount} matched to class roster).`;
+        }
+        renderParsedPreview();
+      }
+
+      function setMode(mode) {
+        scannerState.mode = mode;
+        document.getElementById('scModeStudents').classList.toggle('btn-primary', mode === 'students');
+        document.getElementById('scModeMarks').classList.toggle('btn-primary', mode === 'marks');
+        document.getElementById('scTargetCriterionBar').classList.toggle('hidden', mode !== 'marks');
+        parseCurrentRawText();
+      }
+
+      document.getElementById('scModeStudents')?.addEventListener('click', () => setMode('students'));
+      document.getElementById('scModeMarks')?.addEventListener('click', () => setMode('marks'));
+
+      function syncNewCrFields() {
+        const isNew = crSelect.value === '__new__';
+        newCrName.classList.toggle('hidden', !isNew);
+        newCrMax.classList.toggle('hidden', !isNew);
+      }
+      crSelect?.addEventListener('change', syncNewCrFields);
+      syncNewCrFields();
+
+      document.getElementById('scStartCamBtn')?.addEventListener('click', async () => {
+        try {
+          statusEl.textContent = 'Starting camera...';
+          await Scanner.startCamera(videoEl);
+          placeholderEl.classList.add('hidden');
+          canvasEl.classList.add('hidden');
+          videoEl.classList.remove('hidden');
+          captureBtn.classList.remove('hidden');
+          statusEl.textContent = 'Camera active. Hold the student list or marks sheet steady and click "Capture Photo".';
+        } catch (err) {
+          statusEl.textContent = err.message;
+          toast(err.message, 'error');
+        }
+      });
+
+      captureBtn?.addEventListener('click', () => {
+        Scanner.drawVideoToCanvas(videoEl, canvasEl, enhanceChk.checked);
+        Scanner.stopCamera();
+        captureBtn.classList.add('hidden');
+        showCanvas();
+        statusEl.textContent = 'Photo captured! Click "Run OCR Scan" to extract text.';
+      });
+
+      document.getElementById('scFileInput')?.addEventListener('change', async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          Scanner.stopCamera();
+          captureBtn.classList.add('hidden');
+          await Scanner.drawImageFileToCanvas(file, canvasEl, enhanceChk.checked);
+          showCanvas();
+          statusEl.textContent = 'Image loaded! Click "Run OCR Scan" to extract text.';
+        } catch (err) {
+          statusEl.textContent = err.message;
+          toast(err.message, 'error');
+        }
+      });
+
+      document.getElementById('scSampleBtn')?.addEventListener('click', () => {
+        Scanner.stopCamera();
+        captureBtn.classList.add('hidden');
+        Scanner.drawSampleSheetToCanvas(canvasEl, scannerState.mode);
+        showCanvas();
+        // Also populate sample text immediately if offline, or let OCR run
+        statusEl.textContent = 'Sample register sheet loaded! Click "Run OCR Scan" to test OCR extraction.';
+      });
+
+      document.getElementById('scRunOcrBtn')?.addEventListener('click', async () => {
+        if (!scannerState.hasImage) {
+          toast('Capture a camera photo, upload an image, or load the sample sheet first.', 'error');
+          return;
+        }
+        statusEl.textContent = 'Running OCR recognition...';
+        try {
+          const text = await Scanner.runOCR(canvasEl, (st, pct) => {
+            statusEl.textContent = pct !== null ? `OCR: ${st} (${pct}%)` : `OCR: ${st}`;
+          });
+          rawTextEl.value = text.trim();
+          parseCurrentRawText();
+        } catch (err) {
+          statusEl.textContent = err.message;
+          toast('OCR unavailable — you can paste or type lines in the text box and click "Parse Text".', 'info');
+        }
+      });
+
+      document.getElementById('scParseTextBtn')?.addEventListener('click', parseCurrentRawText);
+
+      document.getElementById('scSaveOfflineBtn')?.addEventListener('click', async () => {
+        if (!scannerState.hasImage) {
+          toast('Capture a camera photo or upload an image first.', 'error');
+          return;
+        }
+        const scanItem = {
+          id: scannerState.offlineScanId || Store.uid('scan'),
+          classId: cls.id,
+          mode: scannerState.mode,
+          dataUrl: Scanner.canvasToDataUrl(canvasEl),
+          rawText: rawTextEl.value,
+          createdAt: new Date().toISOString()
+        };
+        const ok = await Store.saveOfflineScan(scanItem);
+        if (ok) {
+          scannerState.offlineScanId = scanItem.id;
+          statusEl.textContent = 'Photo saved offline inside the app! You can transcribe it now or reopen it anytime from Reports & Export.';
+          toast('Scan photo saved offline in IndexedDB!', 'success');
+        } else {
+          toast('Could not save photo offline in this browser.', 'error');
+        }
+      });
+
+      if (preloadedScan?.dataUrl) {
+        Scanner.drawDataUrlToCanvas(preloadedScan.dataUrl, canvasEl)
+          .then(() => {
+            showCanvas();
+            if (preloadedScan.rawText) {
+              rawTextEl.value = preloadedScan.rawText;
+              parseCurrentRawText();
+            }
+            statusEl.textContent = 'Loaded saved offline photo. Click "Run OCR Scan" (when online) or type/paste lines on the right.';
+          })
+          .catch(err => {
+            statusEl.textContent = err.message;
+          });
+      }
+
+      document.getElementById('scCloseBtn')?.addEventListener('click', closeModal);
+
+      document.getElementById('scSaveBtn')?.addEventListener('click', () => {
+        if (scannerState.mode === 'students') {
+          const rows = scannerState.parsedStudents.filter(r => r.name && r.name.trim());
+          if (!rows.length) {
+            toast('No student rows to save.', 'error');
+            return;
+          }
+          const existingRolls = new Set((cls.students || []).map(s => String(s.rollNo).trim().toLowerCase()));
+          let added = 0;
+          for (const r of rows) {
+            let roll = String(r.rollNo || '').trim();
+            if (!roll || existingRolls.has(roll.toLowerCase())) {
+              roll = String((cls.students?.length || 0) + 1);
+            }
+            existingRolls.add(roll.toLowerCase());
+            cls.students.push({
+              id: Store.uid('st'),
+              rollNo: roll,
+              name: r.name.trim(),
+              contact: r.contact || '',
+              tag: 'Scanned',
+              notes: ''
+            });
+            added++;
+          }
+          cls.strength = Math.max(cls.strength || 0, cls.students.length);
+          persist();
+          closeModal();
+          renderAll();
+          toast(`Saved ${added} scanned student(s) to ${cls.name}!`, 'success');
+        } else {
+          const rows = scannerState.parsedMarks.filter(r => r.matchedStudentId && !Number.isNaN(r.score));
+          if (!rows.length) {
+            toast('No matched student marks to save.', 'error');
+            return;
+          }
+          let crId = crSelect.value;
+          if (crId === '__new__') {
+            const newCr = {
+              id: Store.uid('cr'),
+              name: newCrName.value.trim() || 'Scanned Assessment',
+              category: 'Exam',
+              type: 'numeric',
+              maxScore: Math.max(1, Number(newCrMax.value) || 20),
+              weightPct: 20
+            };
+            if (!cls.criteria) cls.criteria = [];
+            cls.criteria.push(newCr);
+            crId = newCr.id;
+          }
+          if (!cls.marks) cls.marks = {};
+          for (const r of rows) {
+            cls.marks[`${r.matchedStudentId}::${crId}`] = { value: r.score, note: 'Scanned' };
+          }
+          persist();
+          closeModal();
+          switchView('marks');
+          toast(`Saved ${rows.length} scanned mark(s) into gradebook!`, 'success');
+        }
+      });
+    });
+  }
+
+  /* ==================== APP BOOTSTRAP & GLOBAL EVENTS ==================== */
+  function renderAll() {
+    renderClassSwitchers();
+    renderNav();
+    renderClassBanner();
+    renderMainView();
+    if (global.ClassChatbot) global.ClassChatbot.refreshContext();
+  }
+
+  function bindGlobalEvents() {
+    document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    els.openSidebarBtn?.addEventListener('click', () => els.sidebar.classList.add('open'));
+    els.closeSidebarBtn?.addEventListener('click', () => els.sidebar.classList.remove('open'));
+    els.sidebarAddClassBtn?.addEventListener('click', () => openClassModal());
+    els.topAddClassBtn?.addEventListener('click', () => openClassModal());
+    els.manageClassesBtn?.addEventListener('click', () => openManageClassesModal());
+    els.sidebarScanBtn?.addEventListener('click', () => openScannerModal('students'));
+    els.topScanBtn?.addEventListener('click', () => openScannerModal(state.activeView === 'marks' ? 'marks' : 'students'));
+    els.modalCloseBtn?.addEventListener('click', closeModal);
+    els.modalBackdrop?.addEventListener('click', e => {
+      if (e.target === els.modalBackdrop) closeModal();
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && !els.modalBackdrop.classList.contains('hidden')) {
+        closeModal();
+      }
+    });
+    window.addEventListener('online', updateNetworkStatus);
+    window.addEventListener('offline', updateNetworkStatus);
+  }
+
+  async function initApp() {
+    bindGlobalEvents();
+    updateNetworkStatus();
+    if (global.ClassChatbot) {
+      global.ClassChatbot.init({
+        getState: () => state,
+        onDataChanged: () => {
+          persist();
+          renderAll();
+        },
+        switchView: v => switchView(v),
+        toast
+      });
+    }
+    renderAll();
+
+    // Hydrate from IndexedDB if localStorage was cleared or older
+    const recovered = await Store.hydrateFromIndexedDB(state);
+    if (recovered) {
+      state = recovered;
+      renderAll();
+      toast('Restored your offline data from device storage.', 'info');
+    }
+
+    // Register Service Worker when served over HTTP/HTTPS for full offline app caching
+    if ('serviceWorker' in navigator && (location.protocol === 'http:' || location.protocol === 'https:')) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+  }
+
+  initApp();
+})(window);

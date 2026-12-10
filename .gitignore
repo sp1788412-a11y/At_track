@@ -1,0 +1,14 @@
+# Windows / macOS OS files
+desktop.ini
+Thumbs.db
+.DS_Store
+$RECYCLE.BIN/
+$R*.jpeg
+$R*.jpg
+$R*.png
+
+# Editor / local scratch
+.vscode/
+.idea/
+samples/
+*.log

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="leftLeg" x1="80" y1="420" x2="220" y2="80" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#2563eb"/>
+    </linearGradient>
+    <linearGradient id="rightLeg" x1="210" y1="75" x2="430" y2="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#10b981"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="checkGrad" x1="140" y1="280" x2="465" y2="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06b6d4"/>
+      <stop offset="55%" stop-color="#14b8a6"/>
+      <stop offset="100%" stop-color="#2dd4bf"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="#05070d"/>
+  <!-- Left leg of A -->
+  <polygon points="62,422 208,74 260,74 156,422" fill="url(#leftLeg)"/>
+  <!-- Inner fold shadow -->
+  <polygon points="208,74 256,204 220,236 184,132" fill="#1d4ed8" opacity="0.65"/>
+  <!-- Right leg of A -->
+  <polygon points="208,74 304,74 452,422 364,422" fill="url(#rightLeg)"/>
+  <!-- Sweeping Checkmark across the A -->
+  <polygon points="140,278 184,238 256,314 464,152 256,388" fill="url(#checkGrad)"/>
+</svg>

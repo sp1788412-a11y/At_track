@@ -1,0 +1,23 @@
+{
+  "name": "AtTrack — Offline Teacher Attendance & Marks Tracker",
+  "short_name": "AtTrack",
+  "description": "Offline-first attendance, marks, custom criteria, and camera scan app for teachers across schools, colleges, and coaching.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#4f46e5",
+  "icons": [
+    {
+      "src": "./icons/attrack-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/attrack-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}
