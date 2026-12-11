@@ -24,7 +24,7 @@
 - `js/app.js` — Main UI controller & modals
 
 ## Publishing on GitHub Pages
-1. Push this repository to GitHub (`main` branch).
+1. Push this repository to [sp1788412-a11y/AtTrack](https://github.com/sp1788412-a11y/AtTrack) (`main` branch).
 2. Go to **Settings → Pages** in your GitHub repository.
 3. Under **Build and deployment**, set **Source** to **Deploy from a branch**, select **`main`** and **`/ (root)`**, and click **Save**.
-4. Your live HTTPS PWA URL will be available at `https://<your-username>.github.io/<repo-name>/`.
+4. Your live HTTPS PWA URL will be available at `https://sp1788412-a11y.github.io/AtTrack/`.
