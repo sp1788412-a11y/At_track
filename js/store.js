@@ -387,6 +387,10 @@
     return parsed;
   }
 
+  function isStaleAutoDemo(parsed) {
+    return Boolean(parsed && parsed.isDemo && !parsed.hasUserEdits && !parsed.explicitDemo);
+  }
+
   function loadState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -396,7 +400,12 @@
         return empty;
       }
       const parsed = normalizeState(JSON.parse(raw));
-      return parsed || createEmptyState();
+      if (!parsed || isStaleAutoDemo(parsed)) {
+        const empty = createEmptyState();
+        saveState(empty);
+        return empty;
+      }
+      return parsed;
     } catch (e) {
       console.error('Failed to load state from localStorage:', e);
       return createEmptyState();
@@ -408,7 +417,7 @@
     const idbState = normalizeState(await loadStateFromIDB());
     const hasLocal = Boolean(localStorage.getItem(STORAGE_KEY));
 
-    if (idbState) {
+    if (idbState && !isStaleAutoDemo(idbState)) {
       const idbTime = new Date(idbState.lastSavedAt || 0).getTime();
       const curTime = new Date(currentState?.lastSavedAt || 0).getTime();
       const currentIsBlank = !currentState?.classes?.length && !currentState?.hasUserEdits;
@@ -707,6 +716,7 @@
     todayISO,
     createEmptyState,
     createSeedState,
+    normalizeState,
     loadState,
     hydrateFromIndexedDB,
     saveState,

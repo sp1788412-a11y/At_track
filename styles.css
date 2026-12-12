@@ -1416,6 +1416,138 @@ tr.row-selected td {
   }
 }
 
+/* Account & Install Modal Helpers */
+#accountBtn.is-signed-in {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: rgba(79, 70, 229, 0.28);
+  font-weight: 600;
+}
+
+#installAppBtn.is-ready {
+  background: linear-gradient(135deg, #4f46e5, #0d9488);
+  color: #fff;
+  border-color: transparent;
+}
+
+.auth-tabs {
+  display: inline-flex;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 3px;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
+.auth-tab {
+  border: none;
+  background: transparent;
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.auth-tab.active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+
+.cloud-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cloud-badge.cloud-on {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+.cloud-badge.cloud-local {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+.cloud-setup-box {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--surface-alt);
+}
+
+.cloud-setup-box summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.install-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.install-step-card {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--surface-alt);
+}
+
+.install-step-card h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.install-step-card ol {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.install-link-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: #eef2ff;
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+}
+
+.install-link-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: #312e81;
+  word-break: break-all;
+  flex: 1;
+}
+
+@media (max-width: 680px) {
+  #installAppBtn,
+  #accountBtn {
+    padding: 5px 8px;
+    font-size: 12px;
+  }
+}
+
 /* Print Styles */
 @media print {
   .sidebar, .topbar, .no-print, .modal-backdrop, .toast-container {

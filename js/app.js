@@ -1,8 +1,11 @@
 (function (global) {
   const Store = global.ClassStore;
   const Scanner = global.ClassScanner;
+  const Cloud = global.AtTrackCloud;
 
   let state = Store.loadState();
+  let deferredInstallPrompt = null;
+  let cloudSyncTimer = null;
   let searchQuery = '';
   let attendanceFilter = 'ALL';
   let scannerState = {
@@ -26,6 +29,8 @@
     topClassPills: document.getElementById('topClassPills'),
     topAddClassBtn: document.getElementById('topAddClassBtn'),
     manageClassesBtn: document.getElementById('manageClassesBtn'),
+    installAppBtn: document.getElementById('installAppBtn'),
+    accountBtn: document.getElementById('accountBtn'),
     topScanBtn: document.getElementById('topScanBtn'),
     classBanner: document.getElementById('classBanner'),
     mainContent: document.getElementById('mainContent'),
@@ -57,6 +62,60 @@
     setTimeout(() => div.remove(), 3200);
   }
 
+  function updateAccountButtonUI() {
+    if (!els.accountBtn) return;
+    const sess = Cloud ? Cloud.loadSession() : null;
+    if (sess) {
+      const label = String(sess.teacherName || sess.identifier || 'Account');
+      const short = label.length > 15 ? label.slice(0, 14) + '…' : label;
+      els.accountBtn.innerHTML = sess.mode === 'cloud'
+        ? `&#9729;&#65039; ${escapeHTML(short)}`
+        : `&#128100; ${escapeHTML(short)}`;
+      els.accountBtn.classList.add('is-signed-in');
+      els.accountBtn.title = `Signed in as ${sess.identifier} (${sess.mode === 'cloud' ? 'Cloud Sync Active' : 'Local Profile'})`;
+    } else {
+      els.accountBtn.innerHTML = '&#128100; Sign In';
+      els.accountBtn.classList.remove('is-signed-in');
+      els.accountBtn.title = 'Sign in with Email or Phone to backup & recover your data';
+    }
+  }
+
+  function updateInstallButtonUI() {
+    if (!els.installAppBtn) return;
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    if (isStandalone) {
+      els.installAppBtn.innerHTML = '&#9989; App Installed';
+      els.installAppBtn.classList.remove('is-ready');
+      els.installAppBtn.title = 'AtTrack is installed on this device';
+    } else if (deferredInstallPrompt) {
+      els.installAppBtn.innerHTML = '&#128242; Install App';
+      els.installAppBtn.classList.add('is-ready');
+      els.installAppBtn.title = 'Click to install AtTrack on your device now';
+    } else {
+      els.installAppBtn.innerHTML = '&#128242; Install App';
+      els.installAppBtn.classList.remove('is-ready');
+      els.installAppBtn.title = 'See 3-step guide to install AtTrack on Phone or PC';
+    }
+  }
+
+  function scheduleCloudSync() {
+    if (!Cloud || !Cloud.isCloudConfigured() || navigator.onLine === false) return;
+    const sess = Cloud.loadSession();
+    if (!sess || sess.mode !== 'cloud') return;
+    clearTimeout(cloudSyncTimer);
+    cloudSyncTimer = setTimeout(async () => {
+      try {
+        const synced = await Cloud.pushToCloud(state);
+        if (synced && els.storageStatus) {
+          const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+          els.storageStatus.innerHTML = `<span class="dot-online"></span> Cloud &amp; offline synced · ${t}`;
+        }
+      } catch (e) {
+        // Offline / retry later silently; local offline save already succeeded
+      }
+    }, 1600);
+  }
+
   function persist(silent = false, markEdited = !silent) {
     if (markEdited) {
       state.hasUserEdits = true;
@@ -66,6 +125,7 @@
     if (ok) {
       const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       els.storageStatus.innerHTML = `<span class="dot-online"></span> Saved offline · ${t}`;
+      if (markEdited) scheduleCloudSync();
     } else if (!silent) {
       toast('Warning: Could not save to device storage.', 'error');
     }
@@ -266,14 +326,19 @@
             <p style="max-width:460px;margin:0 auto 16px">Your workspace starts clean with no temporary data. Create your first class to start tracking attendance, marks, and custom criteria—or load sample data to explore.</p>
             <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
               <button class="btn btn-primary" id="emptyCreateClassBtn">+ Create Your First Class</button>
-              <button class="btn" id="emptyLoadDemoBtn">Load Sample Demo</button>
+              <button class="btn" id="emptyRecoverBtn">&#128100; Sign In / Recover Data</button>
+              <button class="btn" id="emptyInstallBtn">&#128242; How to Install App</button>
+              <button class="btn btn-ghost" id="emptyLoadDemoBtn">Load Sample Demo</button>
             </div>
           </div>
         </div>
       `;
       document.getElementById('emptyCreateClassBtn')?.addEventListener('click', () => openClassModal());
+      document.getElementById('emptyRecoverBtn')?.addEventListener('click', () => openAccountModal());
+      document.getElementById('emptyInstallBtn')?.addEventListener('click', () => handleInstallClick());
       document.getElementById('emptyLoadDemoBtn')?.addEventListener('click', () => {
         state = Store.createSeedState();
+        state.explicitDemo = true;
         persist(false, false);
         renderAll();
         toast('Sample demo classes loaded!', 'info');
@@ -2567,6 +2632,420 @@
     });
   }
 
+  /* ==================== INSTALL GUIDE & ACCOUNT RECOVERY ==================== */
+  const LIVE_APP_URL = 'https://sp1788412-a11y.github.io/At_track/';
+
+  function applyRecoveredState(rawData, sourceLabel = 'Cloud') {
+    const normalized = Store.normalizeState ? Store.normalizeState(rawData) : rawData;
+    if (!normalized || !Array.isArray(normalized.classes)) {
+      throw new Error('Backup data is invalid or corrupted.');
+    }
+    state = normalized;
+    state.hasUserEdits = true;
+    state.isDemo = false;
+    Store.saveState(state);
+    renderAll();
+    toast(`Recovered ${state.classes.length} class(es) from ${sourceLabel}!`, 'success');
+  }
+
+  async function handleInstallClick() {
+    if (deferredInstallPrompt) {
+      try {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          deferredInstallPrompt = null;
+          updateInstallButtonUI();
+          toast('AtTrack is being installed on your device!', 'success');
+          return;
+        }
+      } catch (e) {
+        // Fall through to clear step-by-step guide modal
+      }
+    }
+    openInstallGuideModal();
+  }
+
+  function openInstallGuideModal() {
+    const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const isLocalFile = location.protocol === 'file:';
+
+    openModal('Install AtTrack as an App (Works Offline)', `
+      ${isStandalone ? `
+        <div class="cloud-badge cloud-on" style="margin-bottom:12px">
+          &#9989; AtTrack is already installed and running in app mode on this device!
+        </div>
+      ` : ''}
+
+      ${deferredInstallPrompt ? `
+        <div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;padding:12px;margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div>
+            <strong>Ready to install in 1 click!</strong>
+            <div class="hint" style="margin:2px 0 0">Your browser supports direct app installation.</div>
+          </div>
+          <button class="btn btn-primary" id="modalNativeInstallBtn">&#128242; Install AtTrack Now</button>
+        </div>
+      ` : ''}
+
+      ${isLocalFile ? `
+        <div class="cloud-badge cloud-local" style="display:flex;border-radius:10px;padding:10px 12px;margin-bottom:12px">
+          Notice: You opened a local file (<code>file://</code>). Browsers only show the Install button when you open the live <code>https://</code> link below:
+        </div>
+      ` : ''}
+
+      <div class="install-link-box">
+        <span style="font-size:12px;font-weight:700;color:#312e81">App Link:</span>
+        <span class="install-link-code" id="installAppUrlText">${LIVE_APP_URL}</span>
+        <button class="btn btn-sm" id="copyInstallUrlBtn">Copy Link</button>
+      </div>
+
+      <p class="hint" style="margin-bottom:4px">Once installed, AtTrack opens from your Home Screen / Desktop with its own icon and works even with <strong>no internet</strong> in your college.</p>
+
+      <div class="install-guide-grid">
+        <div class="install-step-card">
+          <h4>&#128241; Android Phone (Chrome)</h4>
+          <ol>
+            <li>Open the App Link above in <strong>Google Chrome</strong>.</li>
+            <li>Tap the <strong>&#8942; (3 dots)</strong> at the top-right corner.</li>
+            <li>Tap <strong>Install app</strong> (or <em>Add to Home screen</em>) &rarr; <strong>Install</strong>.</li>
+          </ol>
+        </div>
+        <div class="install-step-card">
+          <h4>&#127822; iPhone / iPad (Safari)</h4>
+          <ol>
+            <li>Open the App Link above in <strong>Safari</strong>.</li>
+            <li>Tap the <strong>Share icon</strong> (box with upward arrow &#8593;).</li>
+            <li>Scroll down and tap <strong>Add to Home Screen</strong> &rarr; <strong>Add</strong>.</li>
+          </ol>
+        </div>
+        <div class="install-step-card">
+          <h4>&#128187; Windows / Mac (Chrome or Edge)</h4>
+          <ol>
+            <li>Open the App Link in <strong>Chrome</strong> or <strong>Edge</strong>.</li>
+            <li>Look at the right side of the address bar and click the <strong>Install icon</strong> (computer with down arrow).</li>
+            <li>Click <strong>Install</strong> to add AtTrack to Desktop &amp; Start Menu.</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="modal-actions" style="margin-top:16px">
+        <button class="btn btn-primary" id="closeInstallGuideBtn">Got It</button>
+      </div>
+    `, body => {
+      body.querySelector('#closeInstallGuideBtn')?.addEventListener('click', closeModal);
+      body.querySelector('#modalNativeInstallBtn')?.addEventListener('click', async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice && choice.outcome === 'accepted') {
+          deferredInstallPrompt = null;
+          updateInstallButtonUI();
+          closeModal();
+          toast('AtTrack installed on your device!', 'success');
+        }
+      });
+      body.querySelector('#copyInstallUrlBtn')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(LIVE_APP_URL);
+          toast('App link copied! Paste in Chrome or Safari to install.', 'success');
+        } catch (e) {
+          toast('Select and copy the link shown in the box.', 'info');
+        }
+      });
+    });
+  }
+
+  function openAccountModal() {
+    if (!Cloud) {
+      toast('Account module unavailable.', 'error');
+      return;
+    }
+    const sess = Cloud.loadSession();
+    const cloudConfigured = Cloud.isCloudConfigured();
+    const cfg = Cloud.getConfig();
+    let authMode = 'signin';
+
+    const renderModalContent = () => {
+      const currentSess = Cloud.loadSession();
+      const configuredNow = Cloud.isCloudConfigured();
+      const cfgNow = Cloud.getConfig();
+
+      const cloudConfigHTML = `
+        <details class="cloud-setup-box" ${!configuredNow ? '' : ''}>
+          <summary>&#9881;&#65039; Cloud Backup Server Setup (Free Supabase) ${configuredNow ? '· Configured' : '· Not Connected Yet'}</summary>
+          <p class="hint" style="margin:8px 0">
+            To recover classes after uninstalling the app or on a new phone, connect a free <strong>Supabase</strong> project (instructions in README). Paste your Project URL &amp; Anon Key below (or permanently in <code>js/config.js</code>):
+          </p>
+          <div class="field" style="margin-bottom:8px">
+            <label for="sbUrlInput">Supabase Project URL</label>
+            <input class="input" id="sbUrlInput" value="${escapeHTML(cfgNow.url)}" placeholder="https://xxxxx.supabase.co" />
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label for="sbKeyInput">Supabase Anon Public Key</label>
+            <input class="input" id="sbKeyInput" value="${escapeHTML(cfgNow.anonKey)}" placeholder="eyJhbGciOi..." />
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" id="saveCloudCfgBtn">Save Cloud Server Settings</button>
+        </details>
+      `;
+
+      const offlineRecoveryHTML = `
+        <div class="cloud-setup-box" style="margin-top:12px">
+          <div style="font-weight:600;font-size:13px;margin-bottom:6px">&#128190; Instant File Recovery (Works Even Without Cloud / Internet)</div>
+          <p class="hint" style="margin:0 0 8px">Save a backup file before uninstalling, or restore a previously saved <code>.json</code> file anytime:</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" id="accDownloadBackupBtn">&#11015;&#65039; Download Recovery File (.json)</button>
+            <label class="btn btn-sm" style="cursor:pointer;margin:0">
+              &#128194; Restore from Backup File
+              <input type="file" id="accRestoreFileInput" accept=".json,application/json" style="display:none" />
+            </label>
+          </div>
+        </div>
+      `;
+
+      if (currentSess) {
+        const isCloud = currentSess.mode === 'cloud';
+        openModal('Teacher Account & Data Recovery', `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px">
+            <div>
+              <div style="font-size:16px;font-weight:700">${escapeHTML(currentSess.teacherName || currentSess.identifier)}</div>
+              <div class="hint" style="margin:2px 0 0">Email / Phone: <strong>${escapeHTML(currentSess.identifier)}</strong></div>
+            </div>
+            <span class="cloud-badge ${isCloud ? 'cloud-on' : 'cloud-local'}">
+              ${isCloud ? '&#9729;&#65039; Cloud Recovery Active' : '&#128244; Local Profile (Device-Only)'}
+            </span>
+          </div>
+
+          ${!isCloud ? `
+            <div style="background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:10px 12px;font-size:12.5px;color:#92400e;margin-bottom:12px">
+              <strong>Important:</strong> You are using a Local Profile because Cloud Server is not connected yet. Before uninstalling the app, click <strong>Download Recovery File</strong> below or connect free Supabase Cloud Sync so uninstalling never loses your classes.
+            </div>
+          ` : `
+            <p class="hint" style="margin-bottom:12px">Your classes, attendance, and marks sync under <strong>${escapeHTML(currentSess.identifier)}</strong> whenever you have internet, so reinstalling and signing in restores everything.</p>
+          `}
+
+          <div id="accStatusMsg" class="hint" style="color:var(--danger);margin-bottom:8px"></div>
+
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            ${isCloud ? `
+              <button class="btn btn-primary" id="accPushCloudBtn">&#9729;&#65039; Save to Cloud Now</button>
+              <button class="btn" id="accPullCloudBtn">&#128260; Recover Data from Cloud</button>
+            ` : ''}
+            <button class="btn btn-ghost" id="accSignOutBtn" style="color:var(--danger)">Sign Out</button>
+          </div>
+
+          ${offlineRecoveryHTML}
+          ${cloudConfigHTML}
+        `, bindSignedInEvents);
+        return;
+      }
+
+      openModal('Sign In / Create Account for Recovery', `
+        <div class="cloud-badge ${configuredNow ? 'cloud-on' : 'cloud-local'}" style="margin-bottom:10px">
+          ${configuredNow
+            ? '&#9729;&#65039; Cloud Server Connected — Uninstall Recovery Enabled'
+            : '&#128244; Cloud Server Not Configured — Creates Local Profile (+ JSON Backup)'}
+        </div>
+        <p class="hint" style="margin-bottom:12px">
+          Sign in with your <strong>Email or Phone Number</strong> so your attendance, marks, and classes can be recovered if you uninstall the app or switch devices.
+        </p>
+
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab ${authMode === 'signin' ? 'active' : ''}" id="tabSignInBtn">Sign In &amp; Recover</button>
+          <button type="button" class="auth-tab ${authMode === 'signup' ? 'active' : ''}" id="tabSignUpBtn">Create Account</button>
+        </div>
+
+        <form id="authForm">
+          <div class="field" id="authNameWrap" style="margin-bottom:10px;${authMode === 'signup' ? '' : 'display:none'}">
+            <label for="authNameInput">Teacher Name</label>
+            <input class="input" id="authNameInput" placeholder="e.g. Prof. Sharma" />
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <label for="authIdInput">Email Address or Phone Number *</label>
+            <input class="input" id="authIdInput" placeholder="e.g. teacher@college.edu or 9876543210" required />
+          </div>
+          <div class="field" style="margin-bottom:12px">
+            <label for="authPassInput">Password or 6+ Digit PIN *</label>
+            <input class="input" type="password" id="authPassInput" placeholder="Minimum 6 characters" minlength="6" required />
+          </div>
+
+          <div id="authErrorMsg" style="color:var(--danger);font-size:12.5px;margin-bottom:10px;min-height:16px"></div>
+
+          <div class="modal-actions" style="justify-content:flex-start">
+            <button type="submit" class="btn btn-primary" id="authSubmitBtn">
+              ${authMode === 'signup' ? 'Create Account & Save Data' : 'Sign In'}
+            </button>
+          </div>
+        </form>
+
+        <div id="cloudConflictBox" style="display:none;margin-top:12px;padding:12px;background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px"></div>
+
+        ${offlineRecoveryHTML}
+        ${cloudConfigHTML}
+      `, bindAuthFormEvents);
+    };
+
+    const bindCommonEvents = body => {
+      body.querySelector('#saveCloudCfgBtn')?.addEventListener('click', () => {
+        const url = body.querySelector('#sbUrlInput').value.trim();
+        const key = body.querySelector('#sbKeyInput').value.trim();
+        Cloud.saveRuntimeConfig(url, key);
+        toast(url && key ? 'Cloud Server saved! Sign in or create an account now.' : 'Cloud Server settings cleared.', 'info');
+        renderModalContent();
+      });
+
+      body.querySelector('#accDownloadBackupBtn')?.addEventListener('click', saveBackupToDevice);
+      body.querySelector('#accRestoreFileInput')?.addEventListener('change', async e => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const parsed = JSON.parse(text);
+          applyRecoveredState(parsed, file.name);
+          closeModal();
+        } catch (err) {
+          toast('Could not restore: ' + (err.message || 'Invalid JSON file'), 'error');
+        }
+      });
+    };
+
+    const bindSignedInEvents = body => {
+      bindCommonEvents(body);
+      const statusEl = body.querySelector('#accStatusMsg');
+
+      body.querySelector('#accPushCloudBtn')?.addEventListener('click', async () => {
+        try {
+          statusEl.style.color = 'var(--text-muted)';
+          statusEl.textContent = 'Uploading backup to cloud...';
+          await Cloud.pushToCloud(state);
+          statusEl.textContent = '';
+          toast('All classes backed up to cloud!', 'success');
+        } catch (err) {
+          statusEl.style.color = 'var(--danger)';
+          statusEl.textContent = err.message || 'Cloud upload failed.';
+        }
+      });
+
+      body.querySelector('#accPullCloudBtn')?.addEventListener('click', async () => {
+        try {
+          statusEl.style.color = 'var(--text-muted)';
+          statusEl.textContent = 'Checking cloud backup...';
+          const res = await Cloud.pullFromCloud();
+          if (!res || !res.data || !Array.isArray(res.data.classes) || !res.data.classes.length) {
+            statusEl.style.color = 'var(--text-muted)';
+            statusEl.textContent = 'No saved classes found in cloud for this account yet.';
+            return;
+          }
+          applyRecoveredState(res.data, 'Cloud Backup');
+          closeModal();
+        } catch (err) {
+          statusEl.style.color = 'var(--danger)';
+          statusEl.textContent = err.message || 'Cloud recovery failed.';
+        }
+      });
+
+      body.querySelector('#accSignOutBtn')?.addEventListener('click', () => {
+        Cloud.signOut();
+        updateAccountButtonUI();
+        toast('Signed out. Local device data kept safe.', 'info');
+        renderModalContent();
+      });
+    };
+
+    const bindAuthFormEvents = body => {
+      bindCommonEvents(body);
+      body.querySelector('#tabSignInBtn')?.addEventListener('click', () => {
+        authMode = 'signin';
+        renderModalContent();
+      });
+      body.querySelector('#tabSignUpBtn')?.addEventListener('click', () => {
+        authMode = 'signup';
+        renderModalContent();
+      });
+
+      body.querySelector('#authForm')?.addEventListener('submit', async e => {
+        e.preventDefault();
+        const errEl = body.querySelector('#authErrorMsg');
+        const submitBtn = body.querySelector('#authSubmitBtn');
+        const identifier = body.querySelector('#authIdInput').value.trim();
+        const password = body.querySelector('#authPassInput').value;
+        const teacherName = body.querySelector('#authNameInput')?.value.trim() || '';
+
+        errEl.textContent = '';
+        submitBtn.disabled = true;
+        submitBtn.textContent = authMode === 'signup' ? 'Creating account...' : 'Signing in...';
+
+        try {
+          const newSess = authMode === 'signup'
+            ? await Cloud.signUp(identifier, password, teacherName)
+            : await Cloud.signIn(identifier, password);
+
+          updateAccountButtonUI();
+
+          if (newSess.mode === 'cloud') {
+            if (authMode === 'signup') {
+              if ((state.classes || []).length > 0) {
+                await Cloud.pushToCloud(state);
+              }
+              closeModal();
+              toast(`Welcome ${newSess.teacherName}! Cloud backup is active.`, 'success');
+              return;
+            }
+
+            // Sign-in: check cloud backup for recovery
+            const cloudRow = await Cloud.pullFromCloud();
+            const cloudClasses = cloudRow?.data?.classes || [];
+            const localHasData = Boolean(state.hasUserEdits && (state.classes || []).length);
+
+            if (cloudClasses.length && !localHasData) {
+              applyRecoveredState(cloudRow.data, 'Cloud Account');
+              closeModal();
+              return;
+            }
+
+            if (cloudClasses.length && localHasData) {
+              const box = body.querySelector('#cloudConflictBox');
+              box.style.display = 'block';
+              box.innerHTML = `
+                <div style="font-weight:700;font-size:13px;margin-bottom:6px">Signed in! Both your Cloud (${cloudClasses.length} classes) and this Device (${state.classes.length} classes) have data.</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn btn-primary btn-sm" id="chooseCloudBtn">Recover Cloud Data</button>
+                  <button type="button" class="btn btn-sm" id="chooseLocalBtn">Keep Device Data &amp; Sync Up</button>
+                </div>
+              `;
+              box.querySelector('#chooseCloudBtn')?.addEventListener('click', () => {
+                applyRecoveredState(cloudRow.data, 'Cloud Account');
+                closeModal();
+              });
+              box.querySelector('#chooseLocalBtn')?.addEventListener('click', async () => {
+                await Cloud.pushToCloud(state);
+                closeModal();
+                toast('Kept device data and updated cloud backup!', 'success');
+              });
+              submitBtn.disabled = false;
+              submitBtn.textContent = 'Signed In';
+              return;
+            }
+
+            if (localHasData && !cloudClasses.length) {
+              await Cloud.pushToCloud(state);
+            }
+            closeModal();
+            toast(`Signed in as ${newSess.identifier}!`, 'success');
+          } else {
+            closeModal();
+            toast(`Signed in locally as ${newSess.identifier}. Connect free Supabase or download a JSON backup for uninstall recovery.`, 'info');
+          }
+        } catch (err) {
+          errEl.textContent = err.message || 'Authentication failed.';
+          submitBtn.disabled = false;
+          submitBtn.textContent = authMode === 'signup' ? 'Create Account & Save Data' : 'Sign In';
+        }
+      });
+    };
+
+    renderModalContent();
+  }
+
   /* ==================== APP BOOTSTRAP & GLOBAL EVENTS ==================== */
   function renderAll() {
     renderClassSwitchers();
@@ -2586,6 +3065,8 @@
     els.sidebarAddClassBtn?.addEventListener('click', () => openClassModal());
     els.topAddClassBtn?.addEventListener('click', () => openClassModal());
     els.manageClassesBtn?.addEventListener('click', () => openManageClassesModal());
+    els.installAppBtn?.addEventListener('click', () => handleInstallClick());
+    els.accountBtn?.addEventListener('click', () => openAccountModal());
     els.sidebarScanBtn?.addEventListener('click', () => openScannerModal('students'));
     els.topScanBtn?.addEventListener('click', () => openScannerModal(state.activeView === 'marks' ? 'marks' : 'students'));
     els.modalCloseBtn?.addEventListener('click', closeModal);
@@ -2597,13 +3078,28 @@
         closeModal();
       }
     });
-    window.addEventListener('online', updateNetworkStatus);
+    window.addEventListener('beforeinstallprompt', e => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      updateInstallButtonUI();
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      updateInstallButtonUI();
+      toast('AtTrack installed on your device!', 'success');
+    });
+    window.addEventListener('online', () => {
+      updateNetworkStatus();
+      scheduleCloudSync();
+    });
     window.addEventListener('offline', updateNetworkStatus);
   }
 
   async function initApp() {
     bindGlobalEvents();
     updateNetworkStatus();
+    updateInstallButtonUI();
+    updateAccountButtonUI();
     if (global.ClassChatbot) {
       global.ClassChatbot.init({
         getState: () => state,
@@ -2623,6 +3119,21 @@
       state = recovered;
       renderAll();
       toast('Restored your offline data from device storage.', 'info');
+    }
+
+    // Auto-recover from Cloud if signed in on a fresh/reinstalled device
+    if (Cloud && Cloud.isCloudConfigured() && navigator.onLine !== false) {
+      const sess = Cloud.loadSession();
+      if (sess && sess.mode === 'cloud' && !state.hasUserEdits && !(state.classes || []).length) {
+        try {
+          const cloudRow = await Cloud.pullFromCloud();
+          if (cloudRow && cloudRow.data && Array.isArray(cloudRow.data.classes) && cloudRow.data.classes.length) {
+            applyRecoveredState(cloudRow.data, 'Cloud Account');
+          }
+        } catch (e) {
+          // Non-fatal if offline or token needs refresh on manual sign-in
+        }
+      }
     }
 
     // Register Service Worker when served over HTTP/HTTPS for full offline app caching
