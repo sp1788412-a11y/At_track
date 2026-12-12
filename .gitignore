@@ -11,4 +11,6 @@ $R*.png
 .vscode/
 .idea/
 samples/
+AtTrack/
+At_track/
 *.log
