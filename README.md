@@ -84,6 +84,10 @@ Because GitHub Pages hosts static files only, your data stays on your phone by d
 
    ALTER TABLE attrack_user_data ENABLE ROW LEVEL SECURITY;
 
+   GRANT SELECT, INSERT, UPDATE, DELETE ON public.attrack_user_data TO authenticated;
+
+   DROP POLICY IF EXISTS "Users manage own AtTrack data" ON attrack_user_data;
+
    CREATE POLICY "Users manage own AtTrack data"
      ON attrack_user_data
      FOR ALL
