@@ -364,6 +364,19 @@
     };
   }
 
+  function createEmptyState() {
+    return {
+      version: 1,
+      activeClassId: null,
+      activeView: 'overview',
+      selectedDate: todayISO(),
+      selectedSession: 'Morning',
+      lastSavedAt: new Date().toISOString(),
+      isDemo: false,
+      classes: []
+    };
+  }
+
   function normalizeState(parsed) {
     if (!parsed || !Array.isArray(parsed.classes)) return null;
     if (!parsed.activeClassId && parsed.classes.length) {
@@ -378,15 +391,15 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) {
-        const seed = createSeedState();
-        saveState(seed);
-        return seed;
+        const empty = createEmptyState();
+        saveState(empty);
+        return empty;
       }
       const parsed = normalizeState(JSON.parse(raw));
-      return parsed || createSeedState();
+      return parsed || createEmptyState();
     } catch (e) {
       console.error('Failed to load state from localStorage:', e);
-      return createSeedState();
+      return createEmptyState();
     }
   }
 
@@ -398,7 +411,8 @@
     if (idbState) {
       const idbTime = new Date(idbState.lastSavedAt || 0).getTime();
       const curTime = new Date(currentState?.lastSavedAt || 0).getTime();
-      if (!hasLocal || (currentState?.isDemo && !idbState.isDemo) || idbTime > curTime + 500) {
+      const currentIsBlank = !currentState?.classes?.length && !currentState?.hasUserEdits;
+      if (!hasLocal || (currentIsBlank && idbState.classes.length > 0) || idbTime > curTime + 500) {
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(idbState));
         } catch (e) {
@@ -646,6 +660,35 @@
     return rows.join('\n');
   }
 
+  function buildMarksCSV(cls) {
+    const students = sortStudents(cls.students || []);
+    const criteria = cls.criteria || [];
+    const headers = [
+      'Roll No',
+      'Student Name',
+      ...criteria.map(c => c.name + ' (' + (c.type === 'numeric' ? 'Max ' + c.maxScore : c.type) + ')'),
+      'Final %',
+      'Grade'
+    ];
+    const rows = [headers.map(escapeCSV).join(',')];
+
+    for (const st of students) {
+      const mk = getStudentMarksSummary(cls, st.id);
+      const cells = criteria.map(c => {
+        const entry = (cls.marks || {})[st.id + '::' + c.id];
+        return entry && entry.value !== undefined && entry.value !== null ? entry.value : '';
+      });
+      rows.push([
+        st.rollNo,
+        st.name,
+        ...cells,
+        mk.finalPct === null ? '' : mk.finalPct + '%',
+        mk.grade
+      ].map(escapeCSV).join(','));
+    }
+    return rows.join('\n');
+  }
+
   function needsBackupReminder(state) {
     if (!state || !state.hasUserEdits || !(state.classes || []).length) return false;
     const now = Date.now();
@@ -662,6 +705,7 @@
     INSTITUTION_TYPES,
     uid,
     todayISO,
+    createEmptyState,
     createSeedState,
     loadState,
     hydrateFromIndexedDB,
@@ -679,6 +723,7 @@
     computeGrade,
     sortStudents,
     buildClassReportCSV,
-    buildAttendanceRegisterCSV
+    buildAttendanceRegisterCSV,
+    buildMarksCSV
   };
 })(window);

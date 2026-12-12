@@ -108,7 +108,10 @@
   }
 
   function downloadFile(filename, content, mimeType) {
-    const blob = new Blob([content], { type: mimeType });
+    const finalContent = (mimeType && mimeType.includes('csv') && typeof content === 'string')
+      ? '\uFEFF' + content
+      : content;
+    const blob = new Blob([finalContent], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -117,6 +120,20 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function downloadClassCSV(cls, kind) {
+    const safeSlug = (cls.name || 'class').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    if (kind === 'attendance') {
+      downloadFile(`${safeSlug}-attendance.csv`, Store.buildAttendanceRegisterCSV(cls), 'text/csv;charset=utf-8;');
+      toast('Attendance CSV downloaded!', 'success');
+    } else if (kind === 'marks') {
+      downloadFile(`${safeSlug}-marks.csv`, Store.buildMarksCSV(cls), 'text/csv;charset=utf-8;');
+      toast('Marks CSV downloaded!', 'success');
+    } else {
+      downloadFile(`${safeSlug}-full-report.csv`, Store.buildClassReportCSV(cls), 'text/csv;charset=utf-8;');
+      toast('Full report CSV downloaded!', 'success');
+    }
   }
 
   function openModal(title, html, onMount) {
@@ -244,13 +261,23 @@
       els.mainContent.innerHTML = `
         <div class="card">
           <div class="empty-state">
+            <img src="icons/attrack-logo.svg" alt="AtTrack logo" width="56" height="56" style="border-radius:14px;margin-bottom:10px" />
             <h3>Welcome to AtTrack</h3>
-            <p>Add a class for your school, college, coaching batch, or workshop to start tracking students.</p>
-            <button class="btn btn-primary" id="emptyCreateClassBtn">+ Add Your First Class</button>
+            <p style="max-width:460px;margin:0 auto 16px">Your workspace starts clean with no temporary data. Create your first class to start tracking attendance, marks, and custom criteria—or load sample data to explore.</p>
+            <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+              <button class="btn btn-primary" id="emptyCreateClassBtn">+ Create Your First Class</button>
+              <button class="btn" id="emptyLoadDemoBtn">Load Sample Demo</button>
+            </div>
           </div>
         </div>
       `;
       document.getElementById('emptyCreateClassBtn')?.addEventListener('click', () => openClassModal());
+      document.getElementById('emptyLoadDemoBtn')?.addEventListener('click', () => {
+        state = Store.createSeedState();
+        persist(false, false);
+        renderAll();
+        toast('Sample demo classes loaded!', 'info');
+      });
       return;
     }
 
@@ -339,6 +366,50 @@
           <div class="stat-label">Needs Attention</div>
           <div class="stat-value" style="color:${attentionList.length ? 'var(--danger)' : 'var(--success)'}">${attentionList.length}</div>
           <div class="stat-sub">Below ${cls.minAttendancePct ?? 75}% att. or 45% marks</div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Attendance Breakdown</h3>
+            <button class="btn btn-sm" id="ovDlAttBtn">&#11015; Attendance CSV</button>
+          </div>
+          <div class="card-body">
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderAttendanceDonutSVG(cls) : ''}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Session Attendance Trend</h3>
+            <span style="font-size:11px;color:var(--text-muted)">Last 10 sessions</span>
+          </div>
+          <div class="card-body">
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderSessionTrendSVG(cls) : ''}
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Grade Distribution</h3>
+            <button class="btn btn-sm" id="ovDlMarksBtn">&#11015; Marks CSV</button>
+          </div>
+          <div class="card-body">
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderGradeDistributionSVG(cls) : ''}
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3 class="card-title">Criteria Averages</h3>
+            <button class="btn btn-sm" id="ovDlFullBtn">&#11015; Full Report CSV</button>
+          </div>
+          <div class="card-body">
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderCriteriaBarsHTML(cls) : ''}
+          </div>
         </div>
       </div>
 
@@ -454,6 +525,9 @@
       </div>
     `;
 
+    document.getElementById('ovDlAttBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'attendance'));
+    document.getElementById('ovDlMarksBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'marks'));
+    document.getElementById('ovDlFullBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'full'));
     document.getElementById('ovBackupNowBtn')?.addEventListener('click', saveBackupToDevice);
     document.getElementById('ovSnoozeBackupBtn')?.addEventListener('click', () => {
       state.backupSnoozedUntil = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
@@ -552,6 +626,7 @@
           <button class="btn btn-success btn-sm" id="markAllPresentBtn">&#10003; Mark All Present</button>
           <button class="btn btn-sm" id="markRemainingPresentBtn">Fill Unmarked Present</button>
           <button class="btn btn-primary btn-sm" id="attChatbotSummaryBtn">&#128172; WhatsApp / Share Summary</button>
+          <button class="btn btn-sm" id="attDownloadCsvBtn">&#11015; Download CSV</button>
           <button class="btn btn-sm" id="clearSessionBtn">Clear Session</button>
         </div>
       </div>
@@ -718,6 +793,8 @@
     document.getElementById('attChatbotSummaryBtn')?.addEventListener('click', () => {
       if (global.ClassChatbot) global.ClassChatbot.openWithSummary('both');
     });
+
+    document.getElementById('attDownloadCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'attendance'));
 
     document.getElementById('clearSessionBtn')?.addEventListener('click', () => {
       if (cls.attendance && cls.attendance[sessionKey]) {
@@ -1001,6 +1078,7 @@
         <div class="toolbar-group">
           <button class="btn btn-primary btn-sm" id="addCriterionBtn">+ Add Criterion / Exam</button>
           <button class="btn btn-accent btn-sm" id="scanMarksBtn">&#128247; Scan Marks Sheet</button>
+          <button class="btn btn-sm" id="marksDownloadCsvBtn">&#11015; Download Marks CSV</button>
           <button class="btn btn-sm" id="attWeightBtn">Attendance Weight: ${cls.attendanceWeightPct || 0}%</button>
         </div>
         <div style="font-size:12px;color:var(--text-muted)">
@@ -1103,6 +1181,7 @@
 
     document.getElementById('addCriterionBtn')?.addEventListener('click', () => openCriterionModal(cls));
     document.getElementById('scanMarksBtn')?.addEventListener('click', () => openScannerModal('marks'));
+    document.getElementById('marksDownloadCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'marks'));
     document.getElementById('marksGoStudentsBtn')?.addEventListener('click', () => switchView('students'));
     document.getElementById('attWeightBtn')?.addEventListener('click', () => openClassModal(cls));
 
@@ -1151,19 +1230,57 @@
     const criteria = cls.criteria || [];
 
     els.mainContent.innerHTML = `
-      <div class="toolbar no-print">
-        <div class="toolbar-group">
-          <button class="btn btn-primary btn-sm" id="exportFullCsvBtn">Export Full Gradebook &amp; Attendance (CSV)</button>
-          <button class="btn btn-sm" id="exportAttRegisterBtn">Export Attendance Register (CSV)</button>
-          <button class="btn btn-sm" id="printReportBtn">Print / Save PDF</button>
+      <div class="card no-print">
+        <div class="card-header">
+          <h3 class="card-title">Easy Downloads &amp; Backups</h3>
+          <div class="toolbar-group">
+            <label class="btn btn-sm" style="cursor:pointer">
+              Restore JSON
+              <input type="file" id="restoreJsonInput" accept=".json,application/json" class="hidden" />
+            </label>
+            <button class="btn btn-sm" style="color:var(--danger)" id="resetAppBtn">Start Fresh / Clear Data</button>
+          </div>
         </div>
-        <div class="toolbar-group">
-          <button class="btn btn-sm" id="backupJsonBtn">Backup All Classes (JSON)</button>
-          <label class="btn btn-sm" style="cursor:pointer">
-            Restore JSON
-            <input type="file" id="restoreJsonInput" accept=".json,application/json" class="hidden" />
-          </label>
-          <button class="btn btn-sm" style="color:var(--danger)" id="resetAppBtn">Start Fresh / Clear Data</button>
+        <div class="card-body">
+          <div class="download-grid">
+            <button class="download-tile" id="exportFullCsvBtn">
+              <span class="download-tile-title">&#11015; Full Class Report (CSV)</span>
+              <span class="download-tile-sub">Students, attendance %, all marks &amp; grades (Excel-ready)</span>
+            </button>
+            <button class="download-tile" id="exportAttRegisterBtn">
+              <span class="download-tile-title">&#11015; Attendance Register (CSV)</span>
+              <span class="download-tile-sub">Day-by-day P/A/L/E register across all sessions</span>
+            </button>
+            <button class="download-tile" id="exportMarksCsvBtn">
+              <span class="download-tile-title">&#11015; Marks &amp; Grades (CSV)</span>
+              <span class="download-tile-sub">All criteria scores, final %, and letter grades</span>
+            </button>
+            <button class="download-tile" id="printReportBtn">
+              <span class="download-tile-title">&#128424; Print / Save as PDF</span>
+              <span class="download-tile-sub">Clean formatted report for school/college submission</span>
+            </button>
+            <button class="download-tile" id="backupJsonBtn">
+              <span class="download-tile-title">&#128190; Full App Backup (JSON)</span>
+              <span class="download-tile-sub">Save all classes &amp; data to restore on any device</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Attendance Breakdown &amp; Trend</h3></div>
+          <div class="card-body" style="display:flex;flex-direction:column;gap:14px">
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderAttendanceDonutSVG(cls) : ''}
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderSessionTrendSVG(cls) : ''}
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><h3 class="card-title">Grade Distribution &amp; Criteria Averages</h3></div>
+          <div class="card-body" style="display:flex;flex-direction:column;gap:14px">
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderGradeDistributionSVG(cls) : ''}
+            ${global.AtTrackCharts ? global.AtTrackCharts.renderCriteriaBarsHTML(cls) : ''}
+          </div>
         </div>
       </div>
 
@@ -1233,19 +1350,9 @@
       </div>
     `;
 
-    const safeSlug = (cls.name || 'class').toLowerCase().replace(/[^a-z0-9]+/g, '-');
-
-    document.getElementById('exportFullCsvBtn')?.addEventListener('click', () => {
-      const csv = Store.buildClassReportCSV(cls);
-      downloadFile(`${safeSlug}-full-report.csv`, csv, 'text/csv;charset=utf-8;');
-      toast('Full report CSV downloaded.', 'success');
-    });
-
-    document.getElementById('exportAttRegisterBtn')?.addEventListener('click', () => {
-      const csv = Store.buildAttendanceRegisterCSV(cls);
-      downloadFile(`${safeSlug}-attendance-register.csv`, csv, 'text/csv;charset=utf-8;');
-      toast('Attendance register CSV downloaded.', 'success');
-    });
+    document.getElementById('exportFullCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'full'));
+    document.getElementById('exportAttRegisterBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'attendance'));
+    document.getElementById('exportMarksCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'marks'));
 
     document.getElementById('printReportBtn')?.addEventListener('click', () => window.print());
 
@@ -1908,6 +2015,8 @@
           <div class="stat-sub">Grade: ${escapeHTML(mk.grade)}</div>
         </div>
       </div>
+
+      ${global.AtTrackCharts ? global.AtTrackCharts.renderStudentMiniAnalytics(cls, st.id) : ''}
 
       <form id="studentEditForm" class="form-grid">
         <div class="field">
