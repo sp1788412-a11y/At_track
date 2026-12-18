@@ -100,6 +100,9 @@
       actionButtons: options.actionButtons || []
     });
     renderChatMessages();
+    if (isOpen && global.AtTrackMotion) {
+      global.AtTrackMotion.animateLatestChatMessage(document.getElementById('cbMessages'));
+    }
   }
 
   async function copyText(text) {
@@ -491,11 +494,16 @@
     isOpen = open;
     const drawer = document.getElementById('cbDrawer');
     const launcher = document.getElementById('cbLauncher');
-    if (drawer) drawer.classList.toggle('hidden', !open);
-    if (launcher) launcher.classList.toggle('hidden', open);
     if (open) {
       refreshContext();
       renderChatMessages();
+    }
+    if (global.AtTrackMotion) {
+      if (open) global.AtTrackMotion.animateChatbotOpen(drawer, launcher);
+      else global.AtTrackMotion.animateChatbotClose(drawer, launcher);
+    } else {
+      if (drawer) drawer.classList.toggle('hidden', !open);
+      if (launcher) launcher.classList.toggle('hidden', open);
     }
   }
 

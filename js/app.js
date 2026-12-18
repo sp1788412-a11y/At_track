@@ -2,8 +2,10 @@
   const Store = global.ClassStore;
   const Scanner = global.ClassScanner;
   const Cloud = global.AtTrackCloud;
+  const Motion = global.AtTrackMotion;
 
   let state = Store.loadState();
+  let modalStateToken = 0;
   let deferredInstallPrompt = null;
   let cloudSyncTimer = null;
   let searchQuery = '';
@@ -39,6 +41,7 @@
     networkDot: document.getElementById('networkDot'),
     networkText: document.getElementById('networkText'),
     modalBackdrop: document.getElementById('modalBackdrop'),
+    modalCard: document.getElementById('modalCard'),
     modalTitle: document.getElementById('modalTitle'),
     modalBody: document.getElementById('modalBody'),
     modalCloseBtn: document.getElementById('modalCloseBtn'),
@@ -59,7 +62,12 @@
     div.className = `toast toast-${type}`;
     div.textContent = message;
     els.toastContainer.appendChild(div);
-    setTimeout(() => div.remove(), 3200);
+    if (Motion) {
+      Motion.animateToastIn(div);
+      setTimeout(() => Motion.animateToastOut(div, () => div.remove()), 3000);
+    } else {
+      setTimeout(() => div.remove(), 3200);
+    }
   }
 
   function updateAccountButtonUI() {
@@ -197,16 +205,30 @@
   }
 
   function openModal(title, html, onMount) {
+    modalStateToken++;
     els.modalTitle.textContent = title;
     els.modalBody.innerHTML = html;
-    els.modalBackdrop.classList.remove('hidden');
+    if (Motion) {
+      Motion.animateModalOpen(els.modalBackdrop, els.modalCard);
+    } else {
+      els.modalBackdrop.classList.remove('hidden');
+    }
     if (onMount) onMount(els.modalBody);
   }
 
   function closeModal() {
     Scanner.stopCamera();
-    els.modalBackdrop.classList.add('hidden');
-    els.modalBody.innerHTML = '';
+    const token = ++modalStateToken;
+    if (Motion) {
+      Motion.animateModalClose(els.modalBackdrop, els.modalCard, () => {
+        if (token === modalStateToken) {
+          els.modalBody.innerHTML = '';
+        }
+      });
+    } else {
+      els.modalBackdrop.classList.add('hidden');
+      els.modalBody.innerHTML = '';
+    }
   }
 
   function switchClass(classId) {
@@ -313,6 +335,7 @@
     document.getElementById('bannerTakeAttBtn')?.addEventListener('click', () => switchView('attendance'));
     document.getElementById('bannerScanBtn')?.addEventListener('click', () => openScannerModal('students'));
     document.getElementById('bannerEditClassBtn')?.addEventListener('click', () => openClassModal(cls));
+    if (Motion) Motion.animateClassBanner(els.classBanner);
   }
 
   function renderMainView() {
@@ -343,6 +366,7 @@
         renderAll();
         toast('Sample demo classes loaded!', 'info');
       });
+      if (Motion) Motion.animateViewTransition(els.mainContent);
       return;
     }
 
@@ -364,6 +388,7 @@
         renderOverviewView(cls);
         break;
     }
+    if (Motion) Motion.animateViewTransition(els.mainContent);
   }
 
   /* ==================== OVERVIEW VIEW ==================== */
@@ -3112,6 +3137,10 @@
       });
     }
     renderAll();
+    if (Motion) {
+      Motion.bindInteractiveFeedback();
+      Motion.animateAppBoot();
+    }
 
     // Hydrate from IndexedDB if localStorage was cleared or older
     const recovered = await Store.hydrateFromIndexedDB(state);

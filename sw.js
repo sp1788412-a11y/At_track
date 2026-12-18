@@ -1,4 +1,4 @@
-const CACHE_NAME = 'attrack-offline-v4';
+const CACHE_NAME = 'attrack-offline-v5';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -12,6 +12,8 @@ const APP_ASSETS = [
   './js/chatbot.js',
   './js/config.js',
   './js/cloud.js',
+  './js/vendor/gsap.min.js',
+  './js/ui-motion.js',
   './js/app.js'
 ];
 
