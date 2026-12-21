@@ -31,6 +31,7 @@
     topClassPills: document.getElementById('topClassPills'),
     topAddClassBtn: document.getElementById('topAddClassBtn'),
     manageClassesBtn: document.getElementById('manageClassesBtn'),
+    themeToggleBtn: document.getElementById('themeToggleBtn'),
     installAppBtn: document.getElementById('installAppBtn'),
     accountBtn: document.getElementById('accountBtn'),
     topScanBtn: document.getElementById('topScanBtn'),
@@ -70,6 +71,29 @@
     }
   }
 
+  function updateThemeButtonUI() {
+    if (!els.themeToggleBtn) return;
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    els.themeToggleBtn.innerHTML = isDark ? '&#9728;' : '&#9790;';
+    els.themeToggleBtn.title = isDark ? 'Switch to Classroom Daylight theme' : 'Switch to Midnight Chalkboard theme';
+    els.themeToggleBtn.setAttribute('aria-label', els.themeToggleBtn.title);
+  }
+
+  function toggleTheme() {
+    const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+    const next = isDark ? 'light' : 'dark';
+    if (next === 'dark') {
+      document.documentElement.setAttribute('data-theme', 'dark');
+    } else {
+      document.documentElement.removeAttribute('data-theme');
+    }
+    try {
+      localStorage.setItem('attrack_theme_v1', next);
+    } catch (e) {}
+    updateThemeButtonUI();
+    toast(next === 'dark' ? 'Midnight Chalkboard theme enabled' : 'Classroom Daylight theme enabled', 'info');
+  }
+
   function updateAccountButtonUI() {
     if (!els.accountBtn) return;
     const sess = Cloud ? Cloud.loadSession() : null;
@@ -77,12 +101,12 @@
       const label = String(sess.teacherName || sess.identifier || 'Account');
       const short = label.length > 15 ? label.slice(0, 14) + '…' : label;
       els.accountBtn.innerHTML = sess.mode === 'cloud'
-        ? `&#9729;&#65039; ${escapeHTML(short)}`
-        : `&#128100; ${escapeHTML(short)}`;
+        ? `&#9729;&#65039; <span class="btn-label-mobile-hide">${escapeHTML(short)}</span>`
+        : `&#128100; <span class="btn-label-mobile-hide">${escapeHTML(short)}</span>`;
       els.accountBtn.classList.add('is-signed-in');
       els.accountBtn.title = `Signed in as ${sess.identifier} (${sess.mode === 'cloud' ? 'Cloud Sync Active' : 'Local Profile'})`;
     } else {
-      els.accountBtn.innerHTML = '&#128100; Sign In';
+      els.accountBtn.innerHTML = '&#128100; <span class="btn-label-mobile-hide">Sign In</span>';
       els.accountBtn.classList.remove('is-signed-in');
       els.accountBtn.title = 'Sign in with Email or Phone to backup & recover your data';
     }
@@ -92,15 +116,15 @@
     if (!els.installAppBtn) return;
     const isStandalone = window.matchMedia?.('(display-mode: standalone)').matches || window.navigator.standalone === true;
     if (isStandalone) {
-      els.installAppBtn.innerHTML = '&#9989; App Installed';
+      els.installAppBtn.innerHTML = '&#9989; <span class="btn-label-mobile-hide">App Installed</span>';
       els.installAppBtn.classList.remove('is-ready');
       els.installAppBtn.title = 'AtTrack is installed on this device';
     } else if (deferredInstallPrompt) {
-      els.installAppBtn.innerHTML = '&#128242; Install App';
+      els.installAppBtn.innerHTML = '&#128242; <span class="btn-label-mobile-hide">Install App</span>';
       els.installAppBtn.classList.add('is-ready');
       els.installAppBtn.title = 'Click to install AtTrack on your device now';
     } else {
-      els.installAppBtn.innerHTML = '&#128242; Install App';
+      els.installAppBtn.innerHTML = '&#128242; <span class="btn-label-mobile-hide">Install App</span>';
       els.installAppBtn.classList.remove('is-ready');
       els.installAppBtn.title = 'See 3-step guide to install AtTrack on Phone or PC';
     }
@@ -248,9 +272,10 @@
   }
 
   function renderNav() {
-    document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    document.querySelectorAll('.nav-item[data-view], .mobile-nav-item[data-view]').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.view === state.activeView);
     });
+    if (Motion && Motion.syncNavFlipIndicator) Motion.syncNavFlipIndicator();
   }
 
   function renderClassSwitchers() {
@@ -310,6 +335,7 @@
     const enrolled = (cls.students || []).length;
     const strength = cls.strength || enrolled;
     const initials = (cls.name || 'C').split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() || '').join('');
+    els.classBanner.style.setProperty('--class-accent', cls.color || '#4f46e5');
 
     els.classBanner.innerHTML = `
       <div class="class-banner-left">
@@ -341,17 +367,61 @@
   function renderMainView() {
     const cls = Store.getActiveClass(state);
     if (!cls) {
+      els.classBanner.style.setProperty('--class-accent', '#4f46e5');
       els.mainContent.innerHTML = `
-        <div class="card">
-          <div class="empty-state">
-            <img src="icons/attrack-logo.svg" alt="AtTrack logo" width="56" height="56" style="border-radius:14px;margin-bottom:10px" />
-            <h3>Welcome to AtTrack</h3>
-            <p style="max-width:460px;margin:0 auto 16px">Your workspace starts clean with no temporary data. Create your first class to start tracking attendance, marks, and custom criteria—or load sample data to explore.</p>
-            <div style="display:flex;justify-content:center;gap:10px;flex-wrap:wrap">
+        <div class="welcome-bento">
+          <div class="welcome-hero-card">
+            <span class="welcome-kicker">&#9889; Offline-First Teacher Studio</span>
+            <div class="welcome-brand-row">
+              <img src="icons/attrack-logo.svg" alt="AtTrack logo" width="56" height="56" style="border-radius:15px;box-shadow:var(--shadow)" />
+              <div>
+                <h2 class="welcome-title">Welcome to AtTrack</h2>
+                <div class="hint" style="margin-top:3px">Clean workspace — zero temporary clutter</div>
+              </div>
+            </div>
+            <p class="welcome-subtitle">Track multiple classes, daily attendance, custom criteria &amp; marks, PDF/Camera roster imports, and WhatsApp roll summaries—even with zero Wi-Fi inside classrooms.</p>
+            <div class="welcome-chips">
+              <span class="welcome-chip">&#128247; Camera &amp; PDF Scan</span>
+              <span class="welcome-chip">&#128172; WhatsApp Summaries</span>
+              <span class="welcome-chip">&#128202; Live SVG Charts</span>
+              <span class="welcome-chip">&#9729;&#65039; Email / Phone Recovery</span>
+            </div>
+            <div class="welcome-actions">
               <button class="btn btn-primary" id="emptyCreateClassBtn">+ Create Your First Class</button>
               <button class="btn" id="emptyRecoverBtn">&#128100; Sign In / Recover Data</button>
               <button class="btn" id="emptyInstallBtn">&#128242; How to Install App</button>
               <button class="btn btn-ghost" id="emptyLoadDemoBtn">Load Sample Demo</button>
+            </div>
+          </div>
+
+          <div class="welcome-preview-stack">
+            <div class="preview-bento-card">
+              <div class="stat-top">
+                <span class="stat-label">Live Telemetry Preview</span>
+                <span class="badge badge-success">Offline Ready</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:14px;margin-top:12px">
+                <svg viewBox="0 0 72 72" width="68" height="68" aria-hidden="true">
+                  <circle cx="36" cy="36" r="28" fill="none" stroke="var(--chart-track)" stroke-width="8" />
+                  <circle class="mini-ring-arc" cx="36" cy="36" r="28" fill="none" stroke="#16a34a" stroke-width="8" stroke-dasharray="161 176" transform="rotate(-90 36 36)" />
+                  <text x="36" y="40" text-anchor="middle" font-size="14" font-weight="800" fill="var(--text)">92%</text>
+                </svg>
+                <div>
+                  <div style="font-weight:700;font-size:15px">Instant Attendance &amp; Marks</div>
+                  <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px">Donut graphs, session trends, and grade bars draw automatically as you mark.</div>
+                </div>
+              </div>
+            </div>
+            <div class="preview-bento-card preview-dark">
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:#5eead4">
+                <span>&#128172; 1-Tap WhatsApp Summary</span>
+                <span>Morning Session</span>
+              </div>
+              <div class="preview-wa-bubble">
+                Present (42): 01..44<br />
+                Absent (2): 14 Aarav, 29 Diya<br />
+                Attendance: 95%
+              </div>
             </div>
           </div>
         </div>
@@ -437,24 +507,36 @@
         </div>
       ` : ''}
       <div class="stats-grid">
-        <div class="stat-card">
-          <div class="stat-label">Enrolled / Strength</div>
-          <div class="stat-value">${enrolled} <span style="font-size:16px;color:var(--text-muted);font-weight:600">/ ${strength}</span></div>
+        <div class="stat-card" style="--stat-accent:#4f46e5">
+          <div class="stat-top">
+            <div class="stat-label">Enrolled / Strength</div>
+            <span class="stat-icon">&#128101;</span>
+          </div>
+          <div class="stat-value"><span class="stat-value-num">${enrolled}</span> <span style="font-size:16px;color:var(--text-muted);font-weight:600">/ ${strength}</span></div>
           <div class="stat-sub">${strength > enrolled ? `${strength - enrolled} seats remaining` : 'Roster filled'}</div>
         </div>
-        <div class="stat-card">
-          <div class="stat-label">Average Attendance</div>
-          <div class="stat-value">${attOverview.averagePct !== null ? attOverview.averagePct + '%' : '—'}</div>
+        <div class="stat-card" style="--stat-accent:#16a34a">
+          <div class="stat-top">
+            <div class="stat-label">Average Attendance</div>
+            <span class="stat-icon" style="background:var(--success-soft);color:var(--success)">&#10003;</span>
+          </div>
+          <div class="stat-value"><span class="stat-value-num">${attOverview.averagePct !== null ? attOverview.averagePct + '%' : '—'}</span></div>
           <div class="stat-sub">${attOverview.sessionCount} session(s) recorded</div>
         </div>
-        <div class="stat-card">
-          <div class="stat-label">Average Score</div>
-          <div class="stat-value">${avgMarksPct !== null ? avgMarksPct + '%' : '—'}</div>
+        <div class="stat-card" style="--stat-accent:#0d9488">
+          <div class="stat-top">
+            <div class="stat-label">Average Score</div>
+            <span class="stat-icon" style="background:var(--accent-soft);color:var(--accent)">&#9733;</span>
+          </div>
+          <div class="stat-value"><span class="stat-value-num">${avgMarksPct !== null ? avgMarksPct + '%' : '—'}</span></div>
           <div class="stat-sub">${criteria.length} tracking criteria active</div>
         </div>
-        <div class="stat-card">
-          <div class="stat-label">Needs Attention</div>
-          <div class="stat-value" style="color:${attentionList.length ? 'var(--danger)' : 'var(--success)'}">${attentionList.length}</div>
+        <div class="stat-card" style="--stat-accent:${attentionList.length ? '#dc2626' : '#16a34a'}">
+          <div class="stat-top">
+            <div class="stat-label">Needs Attention</div>
+            <span class="stat-icon" style="background:${attentionList.length ? 'var(--danger-soft)' : 'var(--success-soft)'};color:${attentionList.length ? 'var(--danger)' : 'var(--success)'}">!</span>
+          </div>
+          <div class="stat-value" style="color:${attentionList.length ? 'var(--danger)' : 'var(--success)'}"><span class="stat-value-num">${attentionList.length}</span></div>
           <div class="stat-sub">Below ${cls.minAttendancePct ?? 75}% att. or 45% marks</div>
         </div>
       </div>
@@ -753,7 +835,7 @@
               <button class="btn btn-primary" id="attGoStudentsBtn">Go to Students &amp; Strength</button>
             </div>
           ` : `
-            <table>
+            <table class="mobile-card-table mobile-att-table">
               <thead>
                 <tr>
                   <th>Roll No</th>
@@ -769,26 +851,27 @@
                   const stats = Store.getStudentAttendanceStats(cls, st.id);
                   const minReq = cls.minAttendancePct ?? 75;
                   const low = stats.percentage !== null && stats.percentage < minReq;
+                  const rowCls = rec.status ? `att-row-${rec.status}` : '';
                   return `
-                    <tr>
-                      <td><strong>${escapeHTML(st.rollNo || '—')}</strong></td>
-                      <td>
+                    <tr class="${rowCls}" data-att-row="${escapeHTML(st.id)}">
+                      <td data-col="roll"><span class="roll-mono">${escapeHTML(st.rollNo || '—')}</span></td>
+                      <td data-col="name">
                         <button class="btn btn-ghost btn-sm" data-open-student="${escapeHTML(st.id)}" style="padding:2px 6px;font-weight:600">
                           ${escapeHTML(st.name)}
                         </button>
                         ${st.tag ? `<span class="badge badge-neutral">${escapeHTML(st.tag)}</span>` : ''}
                       </td>
-                      <td>
+                      <td data-col="status">
                         <div class="att-btn-group">
                           ${['P', 'A', 'L', 'E'].map(code => `
                             <button class="att-btn ${rec.status === code ? 'active' : ''}" data-att-student="${escapeHTML(st.id)}" data-status="${code}">${code}</button>
                           `).join('')}
                         </div>
                       </td>
-                      <td>
-                        <input type="text" class="input" style="padding:4px 8px;width:160px" name="attNote_${escapeHTML(st.id)}" aria-label="Session remark for ${escapeHTML(st.name)}" placeholder="Optional note..." value="${escapeHTML(rec.note || '')}" data-att-note="${escapeHTML(st.id)}" />
+                      <td data-col="note">
+                        <input type="text" class="input att-note-input" style="padding:4px 8px;width:160px" name="attNote_${escapeHTML(st.id)}" aria-label="Session remark for ${escapeHTML(st.name)}" placeholder="Optional note..." value="${escapeHTML(rec.note || '')}" data-att-note="${escapeHTML(st.id)}" />
                       </td>
-                      <td data-att-overall="${escapeHTML(st.id)}">
+                      <td data-col="overall" data-att-overall="${escapeHTML(st.id)}">
                         ${stats.percentage === null ? '<span class="badge badge-neutral">No data</span>' : `
                           <span class="badge ${low ? 'badge-danger' : 'badge-success'}">${stats.percentage}% (${stats.present + stats.late}/${stats.present + stats.absent + stats.late})</span>
                         `}
@@ -950,6 +1033,11 @@
         els.mainContent.querySelectorAll(`[data-att-student="${stId}"]`).forEach(b => {
           b.classList.toggle('active', b.dataset.status === nextStatus);
         });
+        const rowEl = els.mainContent.querySelector(`[data-att-row="${stId}"]`);
+        if (rowEl) {
+          rowEl.classList.remove('att-row-P', 'att-row-A', 'att-row-L', 'att-row-E');
+          if (nextStatus) rowEl.classList.add(`att-row-${nextStatus}`);
+        }
         const overallCell = els.mainContent.querySelector(`[data-att-overall="${stId}"]`);
         if (overallCell) {
           const stats = Store.getStudentAttendanceStats(cls, stId);
@@ -1043,7 +1131,7 @@
               <p>Use the Quick Add bar above, paste a list, generate by strength, or scan a register with your camera.</p>
             </div>
           ` : `
-            <table>
+            <table class="mobile-card-table mobile-stu-table">
               <thead>
                 <tr>
                   <th>Roll No</th>
@@ -1061,17 +1149,17 @@
                   const mk = Store.getStudentMarksSummary(cls, st.id);
                   return `
                     <tr>
-                      <td><strong>${escapeHTML(st.rollNo || '—')}</strong></td>
-                      <td>
+                      <td data-col="roll"><span class="roll-mono">${escapeHTML(st.rollNo || '—')}</span></td>
+                      <td data-col="name">
                         <button class="btn btn-ghost btn-sm" data-open-student="${escapeHTML(st.id)}" style="padding:2px 6px;font-weight:700">
                           ${escapeHTML(st.name)}
                         </button>
                       </td>
-                      <td>${st.tag ? `<span class="badge badge-neutral">${escapeHTML(st.tag)}</span>` : '—'}</td>
-                      <td>${escapeHTML(st.contact || '—')}</td>
-                      <td>${att.percentage !== null ? `<span class="badge ${att.percentage < (cls.minAttendancePct ?? 75) ? 'badge-danger' : 'badge-success'}">${att.percentage}%</span>` : '—'}</td>
-                      <td>${mk.finalPct !== null ? `<span class="badge badge-info">${mk.finalPct}% (${mk.grade})</span>` : '—'}</td>
-                      <td>
+                      <td data-col="tag">${st.tag ? `<span class="badge badge-neutral">${escapeHTML(st.tag)}</span>` : '—'}</td>
+                      <td data-col="contact">${escapeHTML(st.contact || '—')}</td>
+                      <td data-col="att">${att.percentage !== null ? `<span class="badge ${att.percentage < (cls.minAttendancePct ?? 75) ? 'badge-danger' : 'badge-success'}">${att.percentage}%</span>` : '—'}</td>
+                      <td data-col="marks">${mk.finalPct !== null ? `<span class="badge badge-info">${mk.finalPct}% (${mk.grade})</span>` : '—'}</td>
+                      <td data-col="actions">
                         <div class="toolbar-group" style="gap:4px">
                           <button class="btn btn-sm" data-open-student="${escapeHTML(st.id)}">Details</button>
                           <button class="btn btn-sm" style="color:var(--danger)" data-delete-student="${escapeHTML(st.id)}">Remove</button>
@@ -1201,7 +1289,7 @@
                     <th>
                       <div style="display:flex;align-items:center;gap:6px">
                         <span>${escapeHTML(cr.name)}</span>
-                        <button class="chip-btn" style="background:#fff;color:#0f172a;border-color:var(--border-strong)" data-edit-criterion="${escapeHTML(cr.id)}" title="Edit criterion">&#9998;</button>
+                        <button class="chip-btn" style="background:var(--surface);color:var(--text);border-color:var(--border-strong)" data-edit-criterion="${escapeHTML(cr.id)}" title="Edit criterion">&#9998;</button>
                       </div>
                       <div style="font-weight:500;font-size:10px;color:var(--text-muted);text-transform:none">
                         ${cr.type === 'numeric' ? `Max ${cr.maxScore}` : cr.type} · Wt ${cr.weightPct || 0}%
@@ -3081,15 +3169,23 @@
   }
 
   function bindGlobalEvents() {
-    document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+    document.querySelectorAll('.nav-item[data-view], .mobile-nav-item[data-view]').forEach(btn => {
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
     els.openSidebarBtn?.addEventListener('click', () => els.sidebar.classList.add('open'));
     els.closeSidebarBtn?.addEventListener('click', () => els.sidebar.classList.remove('open'));
+    document.addEventListener('click', e => {
+      if (els.sidebar?.classList.contains('open')) {
+        if (!els.sidebar.contains(e.target) && !els.openSidebarBtn?.contains(e.target)) {
+          els.sidebar.classList.remove('open');
+        }
+      }
+    });
     els.sidebarAddClassBtn?.addEventListener('click', () => openClassModal());
     els.topAddClassBtn?.addEventListener('click', () => openClassModal());
     els.manageClassesBtn?.addEventListener('click', () => openManageClassesModal());
+    els.themeToggleBtn?.addEventListener('click', () => toggleTheme());
     els.installAppBtn?.addEventListener('click', () => handleInstallClick());
     els.accountBtn?.addEventListener('click', () => openAccountModal());
     els.sidebarScanBtn?.addEventListener('click', () => openScannerModal('students'));
@@ -3122,6 +3218,7 @@
 
   async function initApp() {
     bindGlobalEvents();
+    updateThemeButtonUI();
     updateNetworkStatus();
     updateInstallButtonUI();
     updateAccountButtonUI();

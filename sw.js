@@ -1,4 +1,4 @@
-const CACHE_NAME = 'attrack-offline-v5';
+const CACHE_NAME = 'attrack-offline-v7';
 const APP_ASSETS = [
   './',
   './index.html',
@@ -13,6 +13,11 @@ const APP_ASSETS = [
   './js/config.js',
   './js/cloud.js',
   './js/vendor/gsap.min.js',
+  './js/vendor/CustomEase.min.js',
+  './js/vendor/Flip.min.js',
+  './js/vendor/DrawSVGPlugin.min.js',
+  './js/vendor/SplitText.min.js',
+  './js/vendor/ScrambleTextPlugin.min.js',
   './js/ui-motion.js',
   './js/app.js'
 ];

@@ -2,13 +2,114 @@
   let bootAnimated = false;
   let interactiveBound = false;
   let activeModalCloseTl = null;
+  let pluginsRegistered = false;
+  let navPillEl = null;
+
+  function ensurePlugins() {
+    if (pluginsRegistered || !global.gsap) return;
+    pluginsRegistered = true;
+    const toRegister = [
+      global.CustomEase,
+      global.Flip,
+      global.DrawSVGPlugin,
+      global.SplitText,
+      global.ScrambleTextPlugin
+    ].filter(Boolean);
+    if (toRegister.length) {
+      global.gsap.registerPlugin(...toRegister);
+    }
+    if (global.CustomEase) {
+      try {
+        global.CustomEase.create('studioEase', 'M0,0 C0.16,1 0.3,1 1,1');
+      } catch (e) {}
+    }
+  }
+
+  function studioEase(fallback = 'power3.out') {
+    ensurePlugins();
+    return global.CustomEase ? 'studioEase' : fallback;
+  }
 
   function canAnimate() {
     if (!global.gsap) return false;
     if (global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       return false;
     }
+    ensurePlugins();
     return true;
+  }
+
+  function ensureNavPill() {
+    if (!navPillEl) {
+      navPillEl = document.createElement('span');
+      navPillEl.className = 'nav-flip-pill';
+      navPillEl.setAttribute('aria-hidden', 'true');
+      navPillEl.dataset.flipId = 'navActivePill';
+    }
+    return navPillEl;
+  }
+
+  function syncNavFlipIndicator() {
+    const activeBtn = document.querySelector('.sidebar-nav .nav-item.active');
+    if (!activeBtn) return;
+    const pill = ensureNavPill();
+    if (pill.parentElement === activeBtn) return;
+
+    if (canAnimate() && global.Flip && pill.isConnected) {
+      const state = global.Flip.getState(pill);
+      activeBtn.prepend(pill);
+      global.Flip.from(state, {
+        duration: 0.34,
+        ease: studioEase('power3.out'),
+        absolute: true,
+        simple: true
+      });
+    } else {
+      activeBtn.prepend(pill);
+    }
+  }
+
+  function animateHeadlineSplit(el) {
+    if (!el || !canAnimate() || !global.SplitText) return;
+    const text = (el.textContent || '').trim();
+    if (!text || text.length > 72) return;
+    try {
+      const split = new global.SplitText(el, { type: 'words' });
+      if (split.words && split.words.length) {
+        global.gsap.from(split.words, {
+          y: 10,
+          opacity: 0,
+          duration: 0.38,
+          stagger: 0.035,
+          ease: studioEase('power3.out'),
+          clearProps: 'transform,opacity',
+          onComplete: () => {
+            try { split.revert(); } catch (e) {}
+          }
+        });
+      }
+    } catch (e) {}
+  }
+
+  function animateStatScramble(rootEl) {
+    if (!rootEl || !canAnimate() || !global.ScrambleTextPlugin) return;
+    const targets = rootEl.querySelectorAll('.stat-value-num');
+    targets.forEach((el, idx) => {
+      const finalTxt = (el.textContent || '').trim();
+      if (!finalTxt || finalTxt === '—') return;
+      global.gsap.fromTo(el, { opacity: 0.7 }, {
+        duration: 0.55,
+        delay: idx * 0.05,
+        opacity: 1,
+        scrambleText: {
+          text: finalTxt,
+          chars: '0123456789%',
+          revealDelay: 0.08,
+          speed: 0.6
+        },
+        clearProps: 'opacity'
+      });
+    });
   }
 
   function animateAppBoot() {
@@ -40,18 +141,20 @@
   function animateClassBanner(bannerEl) {
     if (!bannerEl || !canAnimate()) return;
     const gsap = global.gsap;
-    const targets = bannerEl.querySelectorAll('.class-banner-left, .class-banner-actions');
-    if (!targets.length) return;
-
-    gsap.killTweensOf(targets);
-    gsap.from(targets, {
-      y: 8,
-      opacity: 0,
-      duration: 0.28,
-      stagger: 0.05,
-      ease: 'power2.out',
-      clearProps: 'transform,opacity'
-    });
+    const targets = bannerEl.querySelectorAll('.class-badge-lg, .class-banner-actions');
+    if (targets.length) {
+      gsap.killTweensOf(targets);
+      gsap.from(targets, {
+        y: 8,
+        opacity: 0,
+        duration: 0.32,
+        stagger: 0.05,
+        ease: studioEase(),
+        clearProps: 'transform,opacity'
+      });
+    }
+    const titleEl = bannerEl.querySelector('.class-banner-title');
+    if (titleEl) animateHeadlineSplit(titleEl);
   }
 
   function animateCharts(rootEl) {
@@ -64,24 +167,44 @@
       gsap.from(bars, {
         scaleY: 0,
         transformOrigin: '50% 100%',
-        duration: 0.45,
+        duration: 0.48,
         stagger: 0.03,
-        ease: 'power3.out',
+        ease: studioEase(),
         clearProps: 'transform'
       });
     }
 
-    const ringArcs = rootEl.querySelectorAll('.chart-donut-wrap svg circle:not(:first-child), .mini-ring-box svg circle:not(:first-child)');
+    const ringArcs = rootEl.querySelectorAll('.donut-seg, .mini-ring-arc');
     if (ringArcs.length) {
       gsap.killTweensOf(ringArcs);
-      gsap.from(ringArcs, {
-        opacity: 0,
-        scale: 0.9,
-        transformOrigin: '50% 50%',
-        duration: 0.4,
-        stagger: 0.05,
-        ease: 'power2.out',
-        clearProps: 'transform,opacity'
+      if (global.DrawSVGPlugin) {
+        gsap.from(ringArcs, {
+          drawSVG: '0%',
+          duration: 0.65,
+          stagger: 0.07,
+          ease: studioEase('power2.out'),
+          clearProps: 'strokeDashoffset'
+        });
+      } else {
+        gsap.from(ringArcs, {
+          opacity: 0,
+          scale: 0.9,
+          transformOrigin: '50% 50%',
+          duration: 0.4,
+          stagger: 0.05,
+          ease: 'power2.out',
+          clearProps: 'transform,opacity'
+        });
+      }
+    }
+
+    const threshLines = rootEl.querySelectorAll('.trend-thresh');
+    if (threshLines.length && global.DrawSVGPlugin) {
+      gsap.killTweensOf(threshLines);
+      gsap.from(threshLines, {
+        drawSVG: '0%',
+        duration: 0.55,
+        ease: studioEase('power2.out')
       });
     }
 
@@ -91,9 +214,9 @@
       gsap.from(progressFills, {
         scaleX: 0,
         transformOrigin: '0% 50%',
-        duration: 0.45,
+        duration: 0.48,
         stagger: 0.04,
-        ease: 'power2.out',
+        ease: studioEase(),
         clearProps: 'transform'
       });
     }
@@ -114,9 +237,9 @@
         y: 14,
         opacity: 0,
         scale: 0.98,
-        duration: 0.34,
+        duration: 0.36,
         stagger: 0.045,
-        ease: 'power2.out',
+        ease: studioEase(),
         clearProps: 'transform,opacity'
       });
     }
@@ -125,14 +248,30 @@
       gsap.from(blocks, {
         y: 12,
         opacity: 0,
-        duration: 0.32,
+        duration: 0.34,
         stagger: 0.045,
         delay: statCards.length ? 0.06 : 0,
-        ease: 'power2.out',
+        ease: studioEase(),
         clearProps: 'transform,opacity'
       });
     }
 
+    const welcomeTitle = containerEl.querySelector('.welcome-title');
+    if (welcomeTitle) animateHeadlineSplit(welcomeTitle);
+
+    const previewCards = containerEl.querySelectorAll('.preview-bento-card');
+    if (previewCards.length) {
+      gsap.from(previewCards, {
+        x: 16,
+        opacity: 0,
+        duration: 0.4,
+        stagger: 0.08,
+        ease: studioEase(),
+        clearProps: 'transform,opacity'
+      });
+    }
+
+    animateStatScramble(containerEl);
     animateCharts(containerEl);
   }
 
@@ -325,7 +464,7 @@
 
     document.addEventListener('pointerdown', e => {
       if (!canAnimate()) return;
-      const target = e.target.closest('.btn, .nav-item, .class-pill, .att-pill, .sidebar-class-btn, .cb-chip');
+      const target = e.target.closest('.btn, .nav-item, .class-pill, .att-btn, .sidebar-class-btn, .cb-chip');
       if (!target || target.disabled) return;
 
       global.gsap.fromTo(
@@ -338,9 +477,11 @@
 
   global.AtTrackMotion = {
     animateAppBoot,
+    syncNavFlipIndicator,
     animateClassBanner,
     animateViewTransition,
     animateCharts,
+    animateStatScramble,
     animateModalOpen,
     animateModalClose,
     animateToastIn,

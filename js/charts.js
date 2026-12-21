@@ -41,7 +41,7 @@
     const circles = segments.map(seg => {
       const len = (seg.val / total) * c;
       const dash = `${len.toFixed(2)} ${(c - len).toFixed(2)}`;
-      const svg = `<circle cx="64" cy="64" r="${r}" fill="none" stroke="${seg.color}" stroke-width="15" stroke-dasharray="${dash}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 64 64)" />`;
+      const svg = `<circle class="donut-seg" cx="64" cy="64" r="${r}" fill="none" stroke="${seg.color}" stroke-width="15" stroke-linecap="butt" stroke-dasharray="${dash}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 64 64)" />`;
       offset += len;
       return svg;
     }).join('');
@@ -49,10 +49,10 @@
     return `
       <div class="chart-donut-wrap">
         <svg viewBox="0 0 128 128" width="136" height="136" class="chart-svg" role="img" aria-label="Attendance distribution donut chart">
-          <circle cx="64" cy="64" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="15" />
+          <circle cx="64" cy="64" r="${r}" fill="none" stroke="var(--chart-track)" stroke-width="15" />
           ${circles}
-          <text x="64" y="61" text-anchor="middle" font-size="22" font-weight="800" fill="#0f172a">${attPct}%</text>
-          <text x="64" y="77" text-anchor="middle" font-size="10" font-weight="600" fill="#64748b">Attended</text>
+          <text x="64" y="61" text-anchor="middle" font-size="22" font-weight="800" fill="var(--text)">${attPct}%</text>
+          <text x="64" y="77" text-anchor="middle" font-size="10" font-weight="600" fill="var(--text-muted)">Attended</text>
         </svg>
         <div class="chart-legend">
           <div class="chart-legend-item"><span class="legend-dot" style="background:#16a34a"></span><span>Present</span><strong>${p}</strong></div>
@@ -103,20 +103,20 @@
           <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="${color}">
             <title>${esc(sess.date)} (${esc(sess.session)}): ${pct}% (${p}/${denom})</title>
           </rect>
-          <text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#334155">${pct}%</text>
-          <text x="${(x + barW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="9" fill="#64748b">${esc(label)}</text>
+          <text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(11, y - 4).toFixed(1)}" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--text)">${pct}%</text>
+          <text x="${(x + barW / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" font-size="9" fill="var(--text-muted)">${esc(label)}</text>
         </g>
       `;
     }).join('');
 
     return `
       <svg viewBox="0 0 ${W} ${H}" class="chart-svg-wide" role="img" aria-label="Session attendance trend bar chart">
-        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="#cbd5e1" stroke-width="1" />
-        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#cbd5e1" stroke-width="1" />
-        <text x="${padL - 4}" y="${padT + 4}" text-anchor="end" font-size="9" fill="#64748b">100%</text>
-        <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" font-size="9" fill="#64748b">0%</text>
-        <line x1="${padL}" y1="${threshY.toFixed(1)}" x2="${W - padR}" y2="${threshY.toFixed(1)}" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4 3" />
-        <text x="${W - padR}" y="${(threshY - 3).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="#b45309">Min ${minReq}%</text>
+        <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1" />
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1" />
+        <text x="${padL - 4}" y="${padT + 4}" text-anchor="end" font-size="9" fill="var(--text-muted)">100%</text>
+        <text x="${padL - 4}" y="${padT + plotH}" text-anchor="end" font-size="9" fill="var(--text-muted)">0%</text>
+        <line class="trend-thresh" x1="${padL}" y1="${threshY.toFixed(1)}" x2="${W - padR}" y2="${threshY.toFixed(1)}" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4 3" />
+        <text x="${W - padR}" y="${(threshY - 3).toFixed(1)}" text-anchor="end" font-size="8.5" font-weight="700" fill="var(--warning)">Min ${minReq}%</text>
         ${bars}
       </svg>
     `;
@@ -170,15 +170,15 @@
           <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="5" fill="${b.color}" opacity="${b.count ? 1 : 0.18}">
             <title>Grade ${b.grade}: ${b.count} student(s)</title>
           </rect>
-          ${b.count > 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f172a">${b.count}</text>` : ''}
-          <text x="${(x + barW / 2).toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="11" font-weight="700" fill="#334155">${b.grade}</text>
+          ${b.count > 0 ? `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="700" fill="var(--text)">${b.count}</text>` : ''}
+          <text x="${(x + barW / 2).toFixed(1)}" y="${H - 9}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text-muted)">${b.grade}</text>
         </g>
       `;
     }).join('');
 
     return `
       <svg viewBox="0 0 ${W} ${H}" class="chart-svg-wide" role="img" aria-label="Grade distribution bar chart">
-        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="#cbd5e1" stroke-width="1" />
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}" stroke="var(--border-strong)" stroke-width="1" />
         ${bars}
       </svg>
     `;
@@ -257,9 +257,9 @@
       <div class="student-mini-analytics">
         <div class="mini-ring-box">
           <svg viewBox="0 0 72 72" width="76" height="76">
-            <circle cx="36" cy="36" r="${r}" fill="none" stroke="#e2e8f0" stroke-width="8" />
-            <circle cx="36" cy="36" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-dasharray="${fill.toFixed(1)} ${(c - fill).toFixed(1)}" transform="rotate(-90 36 36)" />
-            <text x="36" y="40" text-anchor="middle" font-size="14" font-weight="800" fill="#0f172a">${att.percentage !== null ? pct + '%' : '—'}</text>
+            <circle cx="36" cy="36" r="${r}" fill="none" stroke="var(--chart-track)" stroke-width="8" />
+            <circle class="mini-ring-arc" cx="36" cy="36" r="${r}" fill="none" stroke="${color}" stroke-width="8" stroke-dasharray="${fill.toFixed(1)} ${(c - fill).toFixed(1)}" transform="rotate(-90 36 36)" />
+            <text x="36" y="40" text-anchor="middle" font-size="14" font-weight="800" fill="var(--text)">${att.percentage !== null ? pct + '%' : '—'}</text>
           </svg>
           <div style="font-size:11px;color:var(--text-muted);text-align:center">Attendance</div>
         </div>
