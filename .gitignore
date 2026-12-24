@@ -10,6 +10,16 @@ $R*.png
 # Editor / local scratch
 .vscode/
 .idea/
+.agent/
+.agents/
+.gemini/
+.gsd/
+GSD-STYLE.md
+PROJECT_RULES.md
+VERSION
+adapters/
+model_capabilities.yaml
+scripts/
 samples/
 AtTrack/
 At_track/

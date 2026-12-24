@@ -6,10 +6,13 @@
 
   let state = Store.loadState();
   let modalStateToken = 0;
+  let activeModalCleanup = null;
   let deferredInstallPrompt = null;
   let cloudSyncTimer = null;
   let searchQuery = '';
   let attendanceFilter = 'ALL';
+  let selectedReportMonth = 'ALL';
+  let defaulterThresholdOverride = null;
   let scannerState = {
     mode: 'students', // 'students' | 'marks'
     hasImage: false,
@@ -229,6 +232,10 @@
   }
 
   function openModal(title, html, onMount) {
+    if (activeModalCleanup) {
+      try { activeModalCleanup(); } catch (e) {}
+      activeModalCleanup = null;
+    }
     modalStateToken++;
     els.modalTitle.textContent = title;
     els.modalBody.innerHTML = html;
@@ -241,6 +248,10 @@
   }
 
   function closeModal() {
+    if (activeModalCleanup) {
+      try { activeModalCleanup(); } catch (e) {}
+      activeModalCleanup = null;
+    }
     Scanner.stopCamera();
     const token = ++modalStateToken;
     if (Motion) {
@@ -668,6 +679,7 @@
         <div class="card">
           <div class="card-header">
             <h3 class="card-title">Students Needing Attention</h3>
+            <button class="btn btn-sm" id="ovDefaulterNoticeBtn">&#9888; Defaulter Notice</button>
           </div>
           <div class="card-body">
             ${attentionList.length === 0 ? `
@@ -713,6 +725,7 @@
     document.getElementById('ovScanMarksBtn')?.addEventListener('click', () => openScannerModal('marks'));
     document.getElementById('ovAddClassBtn')?.addEventListener('click', () => openClassModal());
     document.getElementById('ovAddCriterionBtn')?.addEventListener('click', () => openCriterionModal(cls));
+    document.getElementById('ovDefaulterNoticeBtn')?.addEventListener('click', () => openDefaulterNoticeModal(cls));
     els.mainContent.querySelectorAll('[data-jump-session]').forEach(btn => {
       btn.addEventListener('click', () => {
         const [date, session] = btn.dataset.jumpSession.split('::');
@@ -795,9 +808,10 @@
           ` : ''}
         </div>
         <div class="toolbar-group">
+          <button class="btn btn-primary btn-sm" id="rapidRollCallBtn">&#9889; Rapid Roll-Call</button>
           <button class="btn btn-success btn-sm" id="markAllPresentBtn">&#10003; Mark All Present</button>
           <button class="btn btn-sm" id="markRemainingPresentBtn">Fill Unmarked Present</button>
-          <button class="btn btn-primary btn-sm" id="attChatbotSummaryBtn">&#128172; WhatsApp / Share Summary</button>
+          <button class="btn btn-accent btn-sm" id="attChatbotSummaryBtn">&#128172; WhatsApp / Share Summary</button>
           <button class="btn btn-sm" id="attDownloadCsvBtn">&#11015; Download CSV</button>
           <button class="btn btn-sm" id="clearSessionBtn">Clear Session</button>
         </div>
@@ -965,6 +979,14 @@
 
     document.getElementById('attChatbotSummaryBtn')?.addEventListener('click', () => {
       if (global.ClassChatbot) global.ClassChatbot.openWithSummary('both');
+    });
+
+    document.getElementById('rapidRollCallBtn')?.addEventListener('click', () => {
+      if (!students.length) {
+        toast('Add students first to start Rapid Roll-Call.', 'info');
+        return;
+      }
+      openRapidRollCallModal(cls, sessionKey, ensureSession);
     });
 
     document.getElementById('attDownloadCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'attendance'));
@@ -1406,6 +1428,20 @@
   function renderReportsView(cls) {
     const students = Store.sortStudents(cls.students || []);
     const criteria = cls.criteria || [];
+    const registerData = Store.getMonthlyRegisterData(cls, selectedReportMonth);
+    if (selectedReportMonth !== 'ALL' && registerData.availableMonths.length && !registerData.availableMonths.includes(selectedReportMonth)) {
+      selectedReportMonth = 'ALL';
+    }
+    const minDefault = Number(cls.minAttendancePct ?? 75);
+    const activeThreshold = defaulterThresholdOverride !== null ? defaulterThresholdOverride : minDefault;
+    const defaulters = Store.getDefaulterList(cls, activeThreshold);
+
+    const formatMonthLabel = ym => {
+      if (!ym || ym === 'ALL') return 'All Recorded Sessions';
+      const [y, m] = ym.split('-');
+      const d = new Date(Number(y), Number(m) - 1, 1);
+      return Number.isNaN(d.getTime()) ? ym : d.toLocaleDateString([], { month: 'long', year: 'numeric' });
+    };
 
     els.mainContent.innerHTML = `
       <div class="card no-print">
@@ -1459,6 +1495,132 @@
             ${global.AtTrackCharts ? global.AtTrackCharts.renderGradeDistributionSVG(cls) : ''}
             ${global.AtTrackCharts ? global.AtTrackCharts.renderCriteriaBarsHTML(cls) : ''}
           </div>
+        </div>
+      </div>
+
+      <!-- Defaulter List & Attendance Alert Card -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">&#9888; Defaulter List (&lt; ${activeThreshold}% Attendance)</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">
+              ${defaulters.length} student(s) currently below ${activeThreshold}% threshold
+            </div>
+          </div>
+          <div class="toolbar-group no-print">
+            <select id="repDefaulterThreshold" class="select" aria-label="Defaulter attendance threshold">
+              <option value="${minDefault}" ${activeThreshold === minDefault ? 'selected' : ''}>Class Min (${minDefault}%)</option>
+              ${[75, 65, 60, 50].filter(v => v !== minDefault).map(v => `
+                <option value="${v}" ${activeThreshold === v ? 'selected' : ''}>Below ${v}%</option>
+              `).join('')}
+            </select>
+            <button class="btn btn-primary btn-sm" id="repDefaulterNoticeBtn">&#128172; WhatsApp / Print Notice</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${defaulters.length === 0 ? `
+            <div class="empty-state" style="padding:20px 12px">
+              All students with recorded sessions are at or above <strong>${activeThreshold}%</strong> attendance.
+            </div>
+          ` : `
+            <table>
+              <thead>
+                <tr>
+                  <th>Roll</th>
+                  <th>Student Name</th>
+                  <th>Attended</th>
+                  <th>Attendance %</th>
+                  <th>Shortfall</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${defaulters.map(d => `
+                  <tr>
+                    <td><span class="roll-mono">${escapeHTML(d.student.rollNo || '—')}</span></td>
+                    <td><strong>${escapeHTML(d.student.name)}</strong></td>
+                    <td>${d.att.present + d.att.late} / ${d.countable}</td>
+                    <td><strong style="color:var(--danger)">${d.att.percentage}%</strong></td>
+                    <td>-${d.shortfall}%</td>
+                    <td>
+                      <span class="badge ${d.severity === 'critical' ? 'badge-danger' : 'badge-warning'}">
+                        ${d.severity === 'critical' ? 'Critical' : 'Warning'}
+                      </span>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `}
+        </div>
+      </div>
+
+      <!-- Official Monthly Attendance Register Sheet -->
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">&#128197; Official Monthly Attendance Register — ${escapeHTML(formatMonthLabel(selectedReportMonth))}</h3>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:2px">
+              ${escapeHTML(cls.name)}${cls.subject ? ' · ' + escapeHTML(cls.subject) : ''} · ${registerData.sessions.length} session(s)
+            </div>
+          </div>
+          <div class="toolbar-group no-print">
+            <select id="repMonthSelect" class="select" aria-label="Select month for register">
+              <option value="ALL" ${selectedReportMonth === 'ALL' ? 'selected' : ''}>All Recorded Sessions</option>
+              ${registerData.availableMonths.map(ym => `
+                <option value="${escapeHTML(ym)}" ${selectedReportMonth === ym ? 'selected' : ''}>${escapeHTML(formatMonthLabel(ym))}</option>
+              `).join('')}
+            </select>
+            <button class="btn btn-sm" id="repExportMonthCsvBtn">&#11015; Export Register CSV</button>
+            <button class="btn btn-primary btn-sm" id="repPrintRegisterBtn">&#128424; Print Official Sheet</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          ${registerData.sessions.length === 0 || students.length === 0 ? `
+            <div class="empty-state" style="padding:20px 12px">
+              No attendance sessions recorded for this period yet.
+            </div>
+          ` : `
+            <table class="register-table">
+              <thead>
+                <tr>
+                  <th>Roll</th>
+                  <th>Student Name</th>
+                  ${registerData.sessions.map(s => `
+                    <th title="${escapeHTML(s.date + ' · ' + s.session)}">
+                      <div>${escapeHTML((s.date || '').slice(5))}</div>
+                      <div style="font-size:9px;font-weight:500;opacity:0.8">${escapeHTML((s.session || '').slice(0, 6))}</div>
+                    </th>
+                  `).join('')}
+                  <th>P</th>
+                  <th>A</th>
+                  <th>Period %</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${registerData.rows.map(r => `
+                  <tr>
+                    <td><span class="roll-mono">${escapeHTML(r.student.rollNo || '—')}</span></td>
+                    <td><strong>${escapeHTML(r.student.name)}</strong></td>
+                    ${r.cells.map(code => `
+                      <td>
+                        <span class="reg-pill ${code ? 'reg-' + escapeHTML(code) : 'reg-none'}">${code ? escapeHTML(code) : '·'}</span>
+                      </td>
+                    `).join('')}
+                    <td>${r.present + r.late}</td>
+                    <td>${r.absent}</td>
+                    <td>
+                      <strong>${r.periodPct !== null ? r.periodPct + '%' : '—'}</strong>
+                    </td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          `}
+        </div>
+        <div class="print-sign-footer">
+          <div>Faculty Signature: ________________________</div>
+          <div>HOD / Principal Signature: ________________________</div>
         </div>
       </div>
 
@@ -1531,6 +1693,24 @@
     document.getElementById('exportFullCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'full'));
     document.getElementById('exportAttRegisterBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'attendance'));
     document.getElementById('exportMarksCsvBtn')?.addEventListener('click', () => downloadClassCSV(cls, 'marks'));
+    document.getElementById('repDefaulterThreshold')?.addEventListener('change', e => {
+      defaulterThresholdOverride = Number(e.target.value);
+      renderReportsView(cls);
+    });
+    document.getElementById('repDefaulterNoticeBtn')?.addEventListener('click', () => {
+      openDefaulterNoticeModal(cls, activeThreshold);
+    });
+    document.getElementById('repMonthSelect')?.addEventListener('change', e => {
+      selectedReportMonth = e.target.value || 'ALL';
+      renderReportsView(cls);
+    });
+    document.getElementById('repExportMonthCsvBtn')?.addEventListener('click', () => {
+      const slug = (cls.name || 'class').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const mSlug = selectedReportMonth === 'ALL' ? 'all-sessions' : selectedReportMonth;
+      downloadFile(`${slug}-register-${mSlug}.csv`, Store.buildMonthlyRegisterCSV(cls, selectedReportMonth), 'text/csv;charset=utf-8;');
+      toast(`Downloaded register CSV (${formatMonthLabel(selectedReportMonth)}).`, 'success');
+    });
+    document.getElementById('repPrintRegisterBtn')?.addEventListener('click', () => window.print());
 
     document.getElementById('printReportBtn')?.addEventListener('click', () => window.print());
 
@@ -2743,6 +2923,287 @@
         }
       });
     });
+  }
+
+  /* ==================== DEFAULTER NOTICE & RAPID ROLL-CALL ==================== */
+  function openDefaulterNoticeModal(cls, customThreshold) {
+    let threshold = Number.isFinite(Number(customThreshold))
+      ? Number(customThreshold)
+      : Number(cls.minAttendancePct ?? 75);
+
+    const renderNotice = () => {
+      const defaulters = Store.getDefaulterList(cls, threshold);
+      const noticeText = Store.buildDefaulterNoticeText(cls, threshold);
+
+      openModal(`Defaulter Notice (< ${threshold}% Attendance)`, `
+        <div class="toolbar-group" style="justify-content:space-between;margin-bottom:10px">
+          <div style="font-size:13px">
+            <strong>${defaulters.length}</strong> student(s) below <strong>${threshold}%</strong> in ${escapeHTML(cls.name)}
+          </div>
+          <select id="defModalThreshold" class="select" aria-label="Filter defaulter threshold">
+            ${[75, 70, 65, 60, 50].includes(Number(cls.minAttendancePct ?? 75)) ? '' : `<option value="${Number(cls.minAttendancePct ?? 75)}">Class Min (${Number(cls.minAttendancePct ?? 75)}%)</option>`}
+            ${[75, 70, 65, 60, 50].map(v => `<option value="${v}" ${threshold === v ? 'selected' : ''}>Below ${v}%</option>`).join('')}
+          </select>
+        </div>
+
+        <pre class="defaulter-notice-pre" id="defNoticePre">${escapeHTML(noticeText)}</pre>
+
+        <div class="modal-actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:10px">
+          <button class="btn btn-primary" id="defCopyBtn">&#128203; Copy Notice</button>
+          <button class="btn btn-accent" id="defWhatsappBtn">&#128172; Open in WhatsApp</button>
+          <button class="btn" id="defPrintBtn">&#128424; Print Report</button>
+          <button class="btn btn-ghost" id="defCloseBtn">Close</button>
+        </div>
+      `, body => {
+        body.querySelector('#defModalThreshold')?.addEventListener('change', e => {
+          threshold = Number(e.target.value);
+          renderNotice();
+        });
+        body.querySelector('#defCopyBtn')?.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(noticeText);
+            toast('Defaulter notice copied for WhatsApp / Notice Board!', 'success');
+          } catch (e) {
+            toast('Copy failed — select text in box manually.', 'error');
+          }
+        });
+        body.querySelector('#defWhatsappBtn')?.addEventListener('click', () => {
+          const url = 'https://wa.me/?text=' + encodeURIComponent(noticeText);
+          window.open(url, '_blank', 'noopener,noreferrer');
+        });
+        body.querySelector('#defPrintBtn')?.addEventListener('click', () => {
+          closeModal();
+          switchView('reports');
+          setTimeout(() => window.print(), 250);
+        });
+        body.querySelector('#defCloseBtn')?.addEventListener('click', closeModal);
+      });
+    };
+
+    renderNotice();
+  }
+
+  function parseRollTokenList(rawText, students) {
+    const tokens = String(rawText || '')
+      .split(/[\s,;]+/)
+      .map(t => t.trim())
+      .filter(Boolean);
+    const matchedIds = new Set();
+
+    for (const tok of tokens) {
+      const rangeMatch = tok.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (rangeMatch) {
+        const a = Number(rangeMatch[1]);
+        const b = Number(rangeMatch[2]);
+        const lo = Math.min(a, b);
+        const hi = Math.max(a, b);
+        for (const st of students) {
+          const n = Number(String(st.rollNo || '').replace(/\D+/g, ''));
+          if (!Number.isNaN(n) && n >= lo && n <= hi) matchedIds.add(st.id);
+        }
+        continue;
+      }
+      const lowTok = tok.toLowerCase();
+      for (const st of students) {
+        const rn = String(st.rollNo || '').trim().toLowerCase();
+        if (rn === lowTok || rn.replace(/^0+/, '') === lowTok.replace(/^0+/, '')) {
+          matchedIds.add(st.id);
+        }
+      }
+    }
+    return matchedIds;
+  }
+
+  function openRapidRollCallModal(cls, sessionKey, ensureSession) {
+    const students = Store.sortStudents(cls.students || []);
+    if (!students.length) return;
+    let mode = 'cards'; // 'cards' | 'rolls'
+    let idx = 0;
+    const sess = ensureSession();
+    // Jump automatically to the first unmarked student so resuming is instant
+    const firstUnmarked = students.findIndex(st => !sess.records?.[st.id]?.status);
+    if (firstUnmarked >= 0) idx = firstUnmarked;
+    const pickedAbsentIds = new Set(
+      students.filter(st => sess.records?.[st.id]?.status === 'A').map(st => st.id)
+    );
+
+    const renderRapid = () => {
+      const current = students[idx] || students[0];
+      const recStatus = sess.records?.[current.id]?.status || '';
+      const stats = Store.getStudentAttendanceStats(cls, current.id);
+      const markedCount = students.filter(st => Boolean(sess.records?.[st.id]?.status)).length;
+      const pctDone = Math.round((markedCount / students.length) * 100);
+
+      openModal(`Rapid Roll-Call · ${state.selectedDate} (${state.selectedSession})`, `
+        <div class="auth-tabs" style="margin-bottom:10px">
+          <button type="button" class="auth-tab ${mode === 'cards' ? 'active' : ''}" id="rapidTabCards">&#9889; Flash-Card Mode</button>
+          <button type="button" class="auth-tab ${mode === 'rolls' ? 'active' : ''}" id="rapidTabRolls">&#128290; Quick Absent Rolls</button>
+        </div>
+
+        ${mode === 'cards' ? `
+          <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted);margin-bottom:6px">
+            <span>Student <strong>${idx + 1}</strong> of <strong>${students.length}</strong></span>
+            <span>Marked: <strong>${markedCount}/${students.length}</strong> (${pctDone}%)</span>
+          </div>
+          <div class="progress-bar" style="margin-bottom:12px">
+            <div class="progress-fill" style="width:${pctDone}%"></div>
+          </div>
+
+          <div class="rapid-stage">
+            <span class="rapid-roll-badge">Roll: ${escapeHTML(current.rollNo || '—')}</span>
+            <h3 class="rapid-student-name">${escapeHTML(current.name)}</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;font-size:12px">
+              ${stats.percentage !== null ? `<span class="badge ${stats.percentage < (cls.minAttendancePct ?? 75) ? 'badge-danger' : 'badge-success'}">Overall ${stats.percentage}%</span>` : '<span class="badge badge-neutral">No prior sessions</span>'}
+              ${recStatus ? `<span class="badge badge-info">Current: ${escapeHTML(recStatus)}</span>` : '<span class="badge badge-neutral">Unmarked</span>'}
+            </div>
+
+            <div class="rapid-actions-grid">
+              <button type="button" class="btn rapid-action-btn rapid-btn-P" data-rapid-mark="P">&#10003; Present (P)</button>
+              <button type="button" class="btn rapid-action-btn rapid-btn-A" data-rapid-mark="A">&#10007; Absent (A)</button>
+              <button type="button" class="btn rapid-action-btn rapid-btn-L" data-rapid-mark="L">&#9201; Late (L)</button>
+              <button type="button" class="btn rapid-action-btn rapid-btn-E" data-rapid-mark="E">&#128221; Excused (E)</button>
+            </div>
+          </div>
+
+          <div class="modal-actions" style="justify-content:space-between;margin-top:12px">
+            <div class="toolbar-group">
+              <button type="button" class="btn btn-sm" id="rapidPrevBtn" ${idx === 0 ? 'disabled' : ''}>&larr; Prev</button>
+              <button type="button" class="btn btn-sm" id="rapidNextBtn" ${idx >= students.length - 1 ? 'disabled' : ''}>Skip &rarr;</button>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="rapidDoneBtn">Done &amp; Save</button>
+          </div>
+          <div class="hint" style="margin-top:6px">Keyboard: <strong>P</strong> = Present · <strong>A</strong> = Absent · <strong>L</strong> = Late · <strong>E</strong> = Excused · <strong>&larr;/&rarr;</strong> = Prev/Next</div>
+        ` : `
+          <p class="hint" style="margin-top:0">Type absent roll numbers (e.g. <code>102, 105, 110-112</code>) or tap roll chips below, then apply to all <strong>${students.length}</strong> students in one click:</p>
+          <div class="field" style="margin-bottom:10px">
+            <label for="rapidRollInput">Entered Roll Numbers (${pickedAbsentIds.size} selected)</label>
+            <input type="text" id="rapidRollInput" class="input" placeholder="e.g. 102, 105, 108-110" value="${escapeHTML(students.filter(st => pickedAbsentIds.has(st.id)).map(st => st.rollNo || '').filter(Boolean).join(', '))}" />
+          </div>
+          <div class="rapid-roll-chips" id="rapidChipGrid">
+            ${students.map(st => `
+              <button type="button" class="rapid-chip ${pickedAbsentIds.has(st.id) ? 'is-picked' : ''}" data-pick-roll="${escapeHTML(st.id)}" title="${escapeHTML(st.name)}">
+                ${escapeHTML(st.rollNo || st.name.slice(0, 6))}
+              </button>
+            `).join('')}
+          </div>
+          <div class="modal-actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:12px">
+            <button type="button" class="btn btn-primary" id="applyAbsentRestPresentBtn">Mark Selected Absent &amp; Rest Present</button>
+            <button type="button" class="btn" id="applyPresentRestAbsentBtn">Mark Selected Present &amp; Rest Absent</button>
+          </div>
+        `}
+      `, body => {
+        body.querySelector('#rapidTabCards')?.addEventListener('click', () => {
+          mode = 'cards';
+          renderRapid();
+        });
+        body.querySelector('#rapidTabRolls')?.addEventListener('click', () => {
+          mode = 'rolls';
+          renderRapid();
+        });
+
+        const advanceOrFinish = code => {
+          const prevNote = sess.records[current.id]?.note || '';
+          sess.records[current.id] = { status: code, note: prevNote };
+          persist(true, true);
+          if (idx < students.length - 1) {
+            idx++;
+            renderRapid();
+          } else {
+            closeModal();
+            renderAttendanceView(cls);
+            toast(`Rapid Roll-Call finished (${students.length} students)!`, 'success');
+          }
+        };
+
+        body.querySelectorAll('[data-rapid-mark]').forEach(btn => {
+          btn.addEventListener('click', () => advanceOrFinish(btn.dataset.rapidMark));
+        });
+        body.querySelector('#rapidPrevBtn')?.addEventListener('click', () => {
+          if (idx > 0) {
+            idx--;
+            renderRapid();
+          }
+        });
+        body.querySelector('#rapidNextBtn')?.addEventListener('click', () => {
+          if (idx < students.length - 1) {
+            idx++;
+            renderRapid();
+          }
+        });
+        body.querySelector('#rapidDoneBtn')?.addEventListener('click', () => {
+          closeModal();
+          renderAttendanceView(cls);
+          toast('Attendance saved!', 'success');
+        });
+
+        body.querySelectorAll('[data-pick-roll]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const id = btn.dataset.pickRoll;
+            if (pickedAbsentIds.has(id)) pickedAbsentIds.delete(id);
+            else pickedAbsentIds.add(id);
+            btn.classList.toggle('is-picked', pickedAbsentIds.has(id));
+            const inp = body.querySelector('#rapidRollInput');
+            if (inp) {
+              inp.value = students.filter(st => pickedAbsentIds.has(st.id)).map(st => st.rollNo || '').filter(Boolean).join(', ');
+            }
+          });
+        });
+
+        const syncFromText = () => {
+          const inp = body.querySelector('#rapidRollInput');
+          if (!inp) return;
+          const parsed = parseRollTokenList(inp.value, students);
+          pickedAbsentIds.clear();
+          parsed.forEach(id => pickedAbsentIds.add(id));
+          body.querySelectorAll('[data-pick-roll]').forEach(btn => {
+            btn.classList.toggle('is-picked', pickedAbsentIds.has(btn.dataset.pickRoll));
+          });
+        };
+
+        body.querySelector('#rapidRollInput')?.addEventListener('input', syncFromText);
+
+        body.querySelector('#applyAbsentRestPresentBtn')?.addEventListener('click', () => {
+          syncFromText();
+          for (const st of students) {
+            const prevNote = sess.records[st.id]?.note || '';
+            sess.records[st.id] = { status: pickedAbsentIds.has(st.id) ? 'A' : 'P', note: prevNote };
+          }
+          persist();
+          closeModal();
+          renderAttendanceView(cls);
+          toast(`Marked ${pickedAbsentIds.size} absent and ${students.length - pickedAbsentIds.size} present!`, 'success');
+        });
+
+        body.querySelector('#applyPresentRestAbsentBtn')?.addEventListener('click', () => {
+          syncFromText();
+          for (const st of students) {
+            const prevNote = sess.records[st.id]?.note || '';
+            sess.records[st.id] = { status: pickedAbsentIds.has(st.id) ? 'P' : 'A', note: prevNote };
+          }
+          persist();
+          closeModal();
+          renderAttendanceView(cls);
+          toast(`Marked ${pickedAbsentIds.size} present and ${students.length - pickedAbsentIds.size} absent!`, 'success');
+        });
+
+        const onKey = e => {
+          if (mode !== 'cards') return;
+          const tag = (e.target && e.target.tagName) || '';
+          if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+          const k = e.key.toUpperCase();
+          if (k === 'P') { e.preventDefault(); advanceOrFinish('P'); }
+          else if (k === 'A') { e.preventDefault(); advanceOrFinish('A'); }
+          else if (k === 'L') { e.preventDefault(); advanceOrFinish('L'); }
+          else if (k === 'E') { e.preventDefault(); advanceOrFinish('E'); }
+          else if (e.key === 'ArrowLeft' && idx > 0) { e.preventDefault(); idx--; renderRapid(); }
+          else if (e.key === 'ArrowRight' && idx < students.length - 1) { e.preventDefault(); idx++; renderRapid(); }
+        };
+        document.addEventListener('keydown', onKey);
+        activeModalCleanup = () => document.removeEventListener('keydown', onKey);
+      });
+    };
+
+    renderRapid();
   }
 
   /* ==================== INSTALL GUIDE & ACCOUNT RECOVERY ==================== */

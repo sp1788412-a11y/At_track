@@ -112,9 +112,15 @@
     const startIdx = hasHeader ? headerIdx + 1 : 0;
 
     for (let i = startIdx; i < lines.length; i++) {
-      if (/^(form no|test marks|department of|academic year|faculty|h\.?o\.?d|principal)/i.test(lines[i])) continue;
+      if (/^(form no|test marks|department of|academic year|faculty|h\.?o\.?d|principal|page\s+\d+\s+of\s+\d+)/i.test(lines[i])) continue;
       const cells = parseCSVLine(lines[i], delim);
       if (!cells.some(Boolean)) continue;
+
+      const c0Lower = (cells[0] || '').toLowerCase();
+      if (/^(roll\s*no\.?\b|sr\.?\s*no\.?\b|s\.?\s*no\.?\b|name of student\b|pr\s*batch\b|batch[-\s]?[a-z0-9]+\b)/i.test(c0Lower)
+        || /\b(name of student|pr\s*batch|practical\s+batches)\b/i.test(c0Lower)) {
+        continue;
+      }
 
       if (hasHeader) {
         const rec = { rollNo: '', name: '', contact: '', tag: '', notes: '', marks: null };

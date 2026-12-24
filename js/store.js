@@ -698,6 +698,116 @@
     return rows.join('\n');
   }
 
+  function getMonthlyRegisterData(cls, monthKey = 'ALL') {
+    const students = sortStudents(cls.students || []);
+    const allSessions = Object.values(cls.attendance || {})
+      .sort((a, b) => (a.date + a.session).localeCompare(b.date + b.session));
+
+    const monthsSet = new Set();
+    for (const s of allSessions) {
+      if (s.date && /^\d{4}-\d{2}/.test(s.date)) {
+        monthsSet.add(s.date.slice(0, 7));
+      }
+    }
+    const availableMonths = [...monthsSet].sort((a, b) => b.localeCompare(a));
+
+    const sessions = (monthKey && monthKey !== 'ALL')
+      ? allSessions.filter(s => (s.date || '').startsWith(monthKey))
+      : allSessions;
+
+    const rows = students.map(st => {
+      let present = 0;
+      let absent = 0;
+      let late = 0;
+      let excused = 0;
+      const cells = sessions.map(sess => {
+        const status = sess.records?.[st.id]?.status || '';
+        if (status === 'P') present++;
+        else if (status === 'A') absent++;
+        else if (status === 'L') late++;
+        else if (status === 'E') excused++;
+        return status;
+      });
+      const countable = present + absent + late;
+      const periodPct = countable > 0
+        ? Math.round(((present + late) / countable) * 100)
+        : (excused > 0 ? 100 : null);
+      const overall = getStudentAttendanceStats(cls, st.id);
+      return {
+        student: st,
+        cells,
+        present,
+        absent,
+        late,
+        excused,
+        periodPct,
+        overallPct: overall.percentage
+      };
+    });
+
+    return { availableMonths, sessions, rows };
+  }
+
+  function buildMonthlyRegisterCSV(cls, monthKey = 'ALL') {
+    const { sessions, rows } = getMonthlyRegisterData(cls, monthKey);
+    const sessionLabels = sessions.map(s => `${s.date} (${s.session})`);
+    const headers = ['Roll No', 'Student Name', ...sessionLabels, 'P', 'A', 'L', 'E', 'Period %', 'Overall %'];
+    const csvRows = [headers.map(escapeCSV).join(',')];
+
+    for (const r of rows) {
+      csvRows.push([
+        r.student.rollNo,
+        r.student.name,
+        ...r.cells.map(c => c || '-'),
+        r.present,
+        r.absent,
+        r.late,
+        r.excused,
+        r.periodPct === null ? '' : r.periodPct + '%',
+        r.overallPct === null ? '' : r.overallPct + '%'
+      ].map(escapeCSV).join(','));
+    }
+    return csvRows.join('\n');
+  }
+
+  function getDefaulterList(cls, thresholdPct) {
+    const minReq = Number.isFinite(Number(thresholdPct))
+      ? Number(thresholdPct)
+      : Number(cls.minAttendancePct ?? 75);
+    const students = sortStudents(cls.students || []);
+    const list = [];
+
+    for (const st of students) {
+      const att = getStudentAttendanceStats(cls, st.id);
+      if (att.percentage !== null && att.percentage < minReq) {
+        const countable = att.present + att.absent + att.late;
+        list.push({
+          student: st,
+          att,
+          countable,
+          shortfall: minReq - att.percentage,
+          severity: att.percentage < Math.max(40, minReq - 15) ? 'critical' : 'warning'
+        });
+      }
+    }
+    return list.sort((a, b) => (a.att.percentage ?? 0) - (b.att.percentage ?? 0));
+  }
+
+  function buildDefaulterNoticeText(cls, thresholdPct) {
+    const minReq = Number.isFinite(Number(thresholdPct))
+      ? Number(thresholdPct)
+      : Number(cls.minAttendancePct ?? 75);
+    const list = getDefaulterList(cls, minReq);
+    const header = `*Attendance Alert (< ${minReq}%)*\n*Class:* ${cls.name}${cls.subject ? ' (' + cls.subject + ')' : ''}\n*Date:* ${todayISO()}`;
+    if (!list.length) {
+      return `${header}\n\nAll students meet the ${minReq}% minimum attendance requirement.`;
+    }
+    const lines = list.map((d, idx) =>
+      `${idx + 1}. ${d.student.rollNo ? d.student.rollNo + ' - ' : ''}${d.student.name}: *${d.att.percentage}%* (${d.att.present + d.att.late}/${d.countable} attended)`
+    );
+    return `${header}\n*Students Below ${minReq}% (${list.length}):*\n${lines.join('\n')}\n\nPlease ensure regular attendance going forward.`;
+  }
+
   function needsBackupReminder(state) {
     if (!state || !state.hasUserEdits || !(state.classes || []).length) return false;
     const now = Date.now();
@@ -734,6 +844,10 @@
     sortStudents,
     buildClassReportCSV,
     buildAttendanceRegisterCSV,
+    buildMonthlyRegisterCSV,
+    getMonthlyRegisterData,
+    getDefaulterList,
+    buildDefaulterNoticeText,
     buildMarksCSV
   };
 })(window);

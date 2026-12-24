@@ -211,8 +211,8 @@
   function isHeaderNoise(line) {
     const lower = line.toLowerCase().trim();
     if (/^\d{1,4}[.):\-\s]+[a-z]{2,}/i.test(lower)) return false;
-    return /^(roll|s\.?\s*no|sr\.?\s*no|student|name|marks|score|class|register|quiz|exam|page|total|of lectures|engaged|of \d+|attended|attendance|ca-?i+|mse|form no|test marks|department|academic|semester|faculty|h\.?o\.?d|principal|subject|no\.?\s*name)/i.test(lower)
-      || /(engineering|college|university|accredited|affiliated|attendance report|lectures engaged|faculty.*principal)/i.test(lower);
+    return /^(roll|s\.?\s*no|sr\.?\s*no|student|name|marks|score|class|register|quiz|exam|page|total|of lectures|engaged|of \d+|attended|attendance|ca-?i+|mse|form no|test marks|department|academic|semester|faculty|h\.?o\.?d|principal|subject|no\.?\s*name|pr\s*batch|batch[-\s]?[a-z0-9]+)/i.test(lower)
+      || /(engineering|college|university|accredited|affiliated|attendance report|lectures engaged|faculty.*principal|name of student|practical\s+batches)/i.test(lower);
   }
 
   function looksLikeContact(val) {

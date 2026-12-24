@@ -1,4 +1,4 @@
-const CACHE_NAME = 'attrack-offline-v7';
+const CACHE_NAME = 'attrack-offline-v8';
 const APP_ASSETS = [
   './',
   './index.html',
